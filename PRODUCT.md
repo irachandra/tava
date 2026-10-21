@@ -8,7 +8,7 @@ The primary buyer is an owner or coordinator of a business that already manages 
 
 Services include cleaning, in-home meal preparation, laundry and household resets. The commercial hypothesis is that operators will pay to reduce coordination time and recover more visits when staffing changes. That hypothesis is unvalidated. The current implementation is a private software pilot with operator approval, not autonomous dispatch or a staffed household-service operation.
 
-Proposed description: **Coordinate household requests, helper assignments and visit follow-through in one place.** See [INVESTOR_REVIEW.md](INVESTOR_REVIEW.md) for the critical assessment and evidence required.
+Proposed description: **Coordinate household requests, helper assignments and visit follow-through in one place.**
 
 ## Buyer and users
 
@@ -89,4 +89,4 @@ This remains a private pilot using fictional details. AI, voice/SMS, live dispat
 
 A paid deployment needs appropriate account access, live communications and consent, operating responsibilities, service/screening/food-handling procedures where applicable, payment arrangements, named support ownership, monitoring and hosted recovery. Requirements depend on launch location and operating model.
 
-See [README.md](README.md) for implementation/checks, [OPERATIONS.md](OPERATIONS.md) for service configuration/recovery, and [INVESTOR_REVIEW.md](INVESTOR_REVIEW.md) for the investor critique.
+See [README.md](README.md) for implementation/checks and [OPERATIONS.md](OPERATIONS.md) for service configuration/recovery.

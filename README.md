@@ -2,7 +2,7 @@
 
 A private, operator-first pilot for businesses coordinating existing household clients and helpers across cleaning, in-home meal preparation, laundry and household resets. Tidy is a working name.
 
-[PRODUCT.md](PRODUCT.md) describes the buyer, pivot, workflows and business hypotheses. [INVESTOR_REVIEW.md](INVESTOR_REVIEW.md) assesses the opportunity critically. [OPERATIONS.md](OPERATIONS.md) covers delivery, support and recovery.
+[PRODUCT.md](PRODUCT.md) describes the buyer, pivot, workflows and business hypotheses. [OPERATIONS.md](OPERATIONS.md) covers delivery, support and recovery.
 
 ## Request-to-reservation workflow
 
