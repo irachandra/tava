@@ -1,8 +1,8 @@
 import type { Metadata } from "next";
 
 export const metadata: Metadata = {
-  title: "Tidy — Cleaning, coordinated",
-  description: "Book cleaning teams and run your cleaning business in one place.",
+  title: "Tidy — Household operations",
+  description: "Coordinate household requests, helper assignments and visit follow-through.",
   icons: {
     icon: "/tidy-icon.svg",
     shortcut: "/tidy-icon.svg",

@@ -9,8 +9,8 @@
   <link rel="manifest" href="/manifest.webmanifest" />
   <link rel="icon" href="/tidy-icon.svg" type="image/svg+xml" />
   <link rel="apple-touch-icon" href="/icon-192.png" />
-  <meta name="description" content="Find your kind of clean. Discover independent cleaners and local cleaning companies, compare services, and plan your next clean with Tidy." />
-  <title>Tidy — Find your kind of clean</title>
+  <meta name="description" content="Household operations for service businesses. Coordinate cooking, cleaning, laundry, helper assignments and visit follow-through." />
+  <title>Tidy — Household operations</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;450;500;550;600;650;700&family=Manrope:wght@400;500;600;650;700;750;800&display=swap" rel="stylesheet" />
@@ -19,17 +19,17 @@
 <body>
   <a class="skip-link" href="#app">Skip to content</a>
   <header class="header">
-    <a href="#browse" class="brand" aria-label="Tidy home"><span class="brand-symbol">✳</span>tidy<span class="brand-dot">.</span></a>
+    <a href="#business" class="brand" aria-label="Tidy home"><span class="brand-symbol">✳</span>tidy<span class="brand-dot">.</span></a>
     <nav aria-label="Main navigation">
-      <button class="nav-link active" data-view="browse">Find a cleaner</button>
-      <button class="nav-link" data-view="bookings">My bookings <span id="booking-count">0</span></button>
+      <button class="nav-link active" data-view="business">Operations</button><button class="nav-link" data-view="browse">Client booking</button>
+      <button class="nav-link" data-view="bookings">My visits <span id="booking-count">0</span></button>
       <button class="nav-link" data-view="properties">Properties</button>
     </nav>
-    <div class="header-right"><button id="notifications-action" class="text-button" data-action="notifications" hidden>Notifications <span id="notification-count" class="notification-count" hidden></span></button><button class="workspace-switch" data-view="business">Provider workspace <span aria-hidden="true">↗</span></button><div id="account-action"></div></div>
+    <div class="header-right"><button id="notifications-action" class="text-button" data-action="notifications" hidden>Notifications <span id="notification-count" class="notification-count" hidden></span></button><button class="workspace-switch" data-view="business">Operator workspace <span aria-hidden="true">↗</span></button><div id="account-action"></div></div>
   </header>
-  <div class="pilot-strip"><span id="role-label">Customer</span><span>Private pilot · No charges, real dispatch, or external notifications</span><button class="text-button" data-action="help-overview">Help</button></div>
+  <div class="pilot-strip"><span id="role-label">Customer</span><span>Private operations pilot · Operator approval required · No charges or live dispatch</span><button class="text-button" data-action="help-overview">Help</button></div>
   <main id="app" tabindex="-1"></main>
-  <footer><a class="brand" href="#browse"><span class="brand-symbol">✳</span>tidy.</a><span>A little help. A lot more living.</span><button class="text-button" data-action="help-overview">How Tidy works</button><span class="demo-label">Private pilot · Fictional details only</span></footer>
+  <footer><a class="brand" href="#business"><span class="brand-symbol">✳</span>tidy.</a><span>Household work, coordinated.</span><button class="text-button" data-action="help-overview">How Tidy works</button><span class="demo-label">Private pilot · Fictional details only</span></footer>
   <dialog id="modal" aria-labelledby="modal-title"><div id="modal-content"></div></dialog>
   <div id="toast" role="status" aria-live="polite"></div>
   <script src="/app.js" type="module"></script>

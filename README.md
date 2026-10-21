@@ -1,74 +1,63 @@
-# Tidy — Cleaning, coordinated
+# Tidy — Household operations
 
-A private cleaning marketplace pilot for households, rental hosts, independent cleaners, and companies. Supports San Francisco and Arlington/Alexandria in Northern Virginia. No real dispatch, payments, or external messages.
+A private, operator-first pilot for businesses coordinating existing household clients and helpers across cleaning, in-home meal preparation, laundry and household resets. Tidy is a working name.
 
-Start with the [product vision and direction](PRODUCT.md) for target users, agreed decisions, reference apps, business assumptions, and launch priorities. The [operations runbook](OPERATIONS.md) covers support ownership, delivery configuration, rehearsals, monitoring, and recovery. This README covers the implementation and development workflow.
+[PRODUCT.md](PRODUCT.md) describes the buyer, pivot, workflows and business hypotheses. [INVESTOR_REVIEW.md](INVESTOR_REVIEW.md) assesses the opportunity critically. [OPERATIONS.md](OPERATIONS.md) covers delivery, support and recovery.
+
+## Request-to-reservation workflow
+
+Operations is the default view. Create a private workspace or fictional demo, declare helper capabilities and publish availability, then open **Requests**:
+
+1. Record a contact, address, service, first date, time budget, one/four-visit frequency, ordered tasks and instructions.
+2. Review eligible helpers and all dates. Capability and capacity are checked; travel and suitability remain operator reviews.
+3. Record household agreement, then reserve. Estimates/capacity are rechecked and the whole plan commits or none does.
+4. Manage visits in Today/Schedule: assignments, call-outs, status, checklist, protected photos, activity and service complaints.
+
+Open requests support edits/closure with optimistic versions. Scheduling is idempotent. A scheduled request records conversion; the visit owns subsequent cancellation/rescheduling/completion.
+
+Managed contacts are **not customer accounts**. Matching email does not confer access. Internal bookings use `managed:<request-id>` customer IDs. No invitation, household confirmation, payment or dispatch is sent. Operators receive in-app activity; managed contacts are not opted into delivery.
+
+Managed estimates are hourly rate × reserved hours, with zero platform booking fee, no recurring discount and no cleaning add-ons. Software subscription/usage billing is unimplemented. The legacy optional customer-booking flow retains its 10% pilot fee and cleaning estimates. Household timed services use reserved time; detailed mixed-task planning belongs in the operator flow.
+
+## Integrity and retained functionality
+
+- Helper capabilities are operator declarations, not verified credentials. Migration gives existing helpers cleaning capabilities only; it does not silently certify cooks. The demo explicitly gives fictional helpers all services.
+- Shared eligibility applies to availability, every recurring date and replacements. SQLite guards reject incompatible assignments and removal of capabilities needed by active visits, including races.
+- Managed requests require 1–12 unique bounded tasks, valid contact/email/service/date/frequency and 60–480 minutes in 30-minute increments. Tasks become the checklist; instructions and approval are snapshotted.
+- Completion requires every checklist item. Partial task disposition is future work. One capacity block accepts one visit, retaining unused time as a buffer.
+- Existing customer booking, saved properties, favorites, rescheduling/cancellation, recurrence, visit history and protected photos are preserved.
+- Coverage and service complaints remain separate. Support ownership, priorities, history, notification inbox/outbox, abuse limits, diagnostics and local recovery rehearsal remain available.
 
 ## Architecture
 
-- Browser UI modules in `public/`: discovery, booking, properties, visits, and provider operations. `app.js` coordinates navigation and events; `ui.mjs` centralizes safe rendering and dialogs.
-- TypeScript API on the Vinext/Cloudflare Workers starter. The route dispatches to focused modules in `lib/tidy/` for discovery, availability, reservations, visits, properties, workspaces, and database access.
-- D1 stores account-owned records. R2 stores protected completion photos. Sites supplies identity; every protected API operation independently checks ownership.
-- Quote and scheduling rules are shared in `public/domain.mjs` and `public/rules.mjs`. Prices use integer cents and are recalculated on the server.
-- PWA home-screen manifest and generic offline page. Private records, API responses, photos, and authentication are never cached by the service worker.
-- Transactional event triggers create recipient-owned inbox records and a durable email outbox. Processing uses database leases, idempotency keys, bounded batches, retries, and provider delivery reconciliation. Email is disabled until explicitly configured and opted in.
-- Worker request activity opportunistically processes due notifications. A `scheduled` handler supports unattended processing; a hosted Cron Trigger still needs activation and verification. A database heartbeat reports processor status without claiming that a scheduler exists.
+- HTML/CSS/JavaScript modules in `public/`; `app.js` coordinates events/views. `requests-ui.mjs` implements intake/review/approval, `household.mjs` shares validation.
+- TypeScript API on Vinext/Cloudflare Workers. `lib/tidy/requests.ts` owns request transitions and atomic conversion into the existing booking/visit infrastructure.
+- D1 stores account/workspace-owned records. R2 holds protected photos. Sites supplies identity; server handlers independently check ownership. Request operations require the owning workspace.
+- Shared `domain.mjs`/`rules.mjs` provide prices, recurrence and time/capability eligibility. Database triggers provide final capacity/capability guards.
+- Transactional inbox/outbox, bounded retries, leases and delivery reconciliation remain disabled for live email until configured and opted in.
+- PWA offline mode caches only a generic fallback. Private records, APIs, photos and authentication are never cached.
 
-## Customer experience
+## Local development and migration
 
-- Search by service-area ZIP, cleaning service, property size, date, and frequency. ZIP chooses an area; addresses are not geocoded or verified.
-- Results show total per-visit prices including the 10% Tidy fee, eligible arrivals, next available dates, and total-price/type/favorite filters. Sample profiles are separated and never given invented availability.
-- Application-level discovery and availability support guests. The hosted Site remains owner-private, so Sites still requires authentication at its boundary. Hosting access was not widened.
-- One-time reservations or four actual weekly/biweekly visits. All four dates are checked before review and again at confirmation. Database constraints make the series atomic. Company assignments prefer continuity and can use another eligible cleaner at the same arrival.
-- Included work, exclusions, assignment policy, and unconfirmed supply/verification information are explicit. No insurance or service guarantee is claimed.
-- Add-ons add reserved time without charging their labor twice. The price remains visible through scheduling/review. A changed server quote requires review. Going back preserves an arrival if still available.
-- Unsaved booking drafts stay in memory until refresh. Personal details are not written to browser storage. Only non-personal search preferences are stored.
-- Private saved homes/rentals reuse address, size, guest windows, and instructions. Editing/removing a property does not rewrite existing visits.
-- Customer visit details have rescheduling, per-visit cancellation, issue reporting, assignment/status updates, completion checklists/photos, activity, and rebooking. They hide provider dispatch controls even when a demo account owns both sides.
+Use Node >=22.13.0; Node 24 is recommended. Install locked dependencies with `npm ci` and run `npm run dev`. Portable sign-in is `/signin-with-chatgpt?return_to=/index.html`; simulated users do not exist in production.
 
-## Provider experience
+Apply only pending migrations in `drizzle/` in order to local `.wrangler/state`. `0005_household_operations.sql` adds `service_requests`, helper `services` and assignment/capability triggers. Drizzle metadata is included; the custom integrity triggers intentionally extend generated SQL. Do not replay applied migrations or overwrite existing state.
 
-- New profiles start as drafts. Add cleaner records and future availability before listing. Independent profiles support one cleaner; company profiles support teams.
-- Cleaner records are scheduling data, not worker logins or invitations. The provider owner manages assignments.
-- Publish individual availability blocks, seven consecutive days, or the same weekday for eight weeks. One block reserves one cleaner for one clean; remaining time is a conservative buffer.
-- Provider home emphasizes today's jobs, open issues, and arrival/progress warnings derived from property-local scheduled times. Warnings request review, not a claim that someone failed to attend.
-- Schedule weeks follow the selected date. Visit counts include completed visits consistently. Workspace tabs have linked panels and keyboard navigation.
-- Call-outs block original availability and create a coverage issue. Eligibility explanations use same-arrival availability and booked duration. Travel distance and skills are not evaluated.
-- Assignment or cancellation resolves coverage issues. Separate service complaints remain visible until explicitly resolved, including after a visit is cancelled.
-- The support queue has ownership, priorities, review/resolution/reopening, version checks, and customer-visible history. Schedule-review warnings prompt investigation rather than declaring a missed visit.
-- One primary next status action per visit. Checklist changes save automatically, and completion atomically saves/validates the full checklist. Completion retires that availability block.
-- Authored activity groups repeated checklist/photo events while retaining individual timestamps on expansion.
-- Completion photos: JPEG/PNG/WebP, 5 MB each, up to ten per visit, visible only to the customer and provider owner.
+Local and hosted databases are separate. The hosted Site remains owner-private; this change does not publish or migrate it.
 
-## Run locally
+## Checks
 
-Use Node >=22.13.0; the bundled desktop Node 24 runtime is compatible. Install dependencies with the Sites helper when needed, then build with its build helper or `npm run build` for standalone development.
+- `npm test`: domain, SQLite integrity, request/capability validation, request limits, notification contracts, support handlers, worker recovery and diagnostics.
+- `npm run check`: JavaScript syntax, TypeScript and source/dependency/asset audit.
+- `npm run lint`: JavaScript unused-binding checks.
+- `npm run build`: production bundle.
+- `npm run test:rehearsal`: isolated local D1/R2 and separate provider/customer/stranger accounts. Tests booking races, recurrence, support, photos, notifications, request ownership/edits/approval, stale estimates, skill-aware capacity, replay and replacement. Restores local storage into a new directory and verifies records/photo protection. Live delivery is forced off; temporary state is cleaned after worker shutdown.
+- `npm run test:api`: optional integration suite for an existing disposable local demo; prefer the isolated rehearsal for this pivot.
 
-Apply only pending migrations in `drizzle/` in order using the starter's local D1 command and `.wrangler/state`. Do not replay applied migrations. `0003_pilot_operations.sql` adds support ownership/history, notifications, diagnostics, limits, and transactional notification triggers; `0004_worker_health.sql` adds processor leases/heartbeat. For older manually migrated local databases, verify the existing schema before reconciling an empty migration journal. Local and hosted databases are separate; Sites applies hosted migrations on publication.
+## Honest pilot boundaries
 
-Run `npm run dev`. Portable loopback sign-in is `/signin-with-chatgpt?return_to=/index.html`; its simulated user is not present in production. Hosted identity is provided by Sites.
+No AI/voice/SMS, live dispatch, worker logins, multi-manager roles, managed-contact invitations, background checks, verified skills, travel/routes, external calendar integration, payment collection/refunds/payouts or ongoing recurring billing. The reviewer is deterministic, and operator approval is an attestation rather than a customer signature/message. Plans stop after four visits.
 
-## Verification
+Email queue/adapter code exists but remains off pending configuration, opt-in and real-recipient tests. Scheduler activation, external alerting and hosted D1/R2 recovery verification remain deployment work. See [OPERATIONS.md](OPERATIONS.md).
 
-- `node --test tests/booking.test.mjs tests/flow.test.mjs`: 14 domain/SQLite tests covering quotes, addon time, guest windows, authorization policies, races, recurring rollback/fallback, role actions, postal areas, and timezone warnings.
-- `node --test tests/api.test.mjs`: 8 HTTP integration tests against the running loopback server. Creates disposable staff and bookings, then deactivates staff and closes test reservations. Covers guest discovery, protected account data/photos, cross-origin rejection, racing bookings, idempotency, atomic completion, separate service/coverage issues, complete recurring-plan checks, properties, and original-price rescheduling. Requires an existing local demo company.
-- `npx tsc --noEmit`, JavaScript syntax checks, production build, and desktop/mobile browser checks.
-- `npm run check` also runs the dead-code audit and rejects unused TypeScript locals/parameters. `npm run audit` checks source reachability, unused application exports/imports, unused direct dependencies, missing asset references, and unreferenced public assets. `npm run lint` checks unused JavaScript bindings.
-- `npm test` includes the original domain tests plus streamed-body limits, notification fanout/retries/leases/reminders/transport contracts, production support handlers, concurrent help/photo limits, processor recovery, and account-scoped diagnostics.
-- `npm run test:rehearsal` creates isolated local D1/R2 storage and separate provider/customer/stranger accounts, runs ten HTTP scenarios, then stops the worker, restores a snapshot, and verifies records and protected photo bytes. Live email is forced off; temporary state is removed after shutdown. It does not depend on or overwrite the local demo workspace.
-
-## Diagnostics and delivery setup
-
-Each API response has a request reference. Server failures produce structured logs and account-scoped diagnostic records without request bodies, addresses, instructions, or raw backend error messages. JSON and multipart reads are bounded by bytes; authenticated changes have durable per-account limits and `Retry-After` responses. Provider settings expose current storage health and recent account failures.
-
-The notification inbox separates in-app updates from external delivery. Resend email requires `TIDY_NOTIFICATIONS_ENABLED=true`, `RESEND_API_KEY`, `TIDY_EMAIL_FROM`, and `TIDY_APP_URL`, plus individual opt-in. API keys belong in managed secrets, never source. A provider-accepted email is not labelled delivered until its delivery status is confirmed. Follow [OPERATIONS.md](OPERATIONS.md) to connect and rehearse the service, activate unattended processing, and verify hosted recovery access.
-
-## Repository housekeeping
-
-The unused component library, Tailwind layer, connector scaffolding, example endpoints, and obsolete deployment screenshots/archives have been removed. The remaining cross-platform install/build helpers are required Sites tooling; framework entry files, type declarations, icons, offline fallback, and migrations have explicit consumers. Applied migrations and local database records are preserved. Generated build output, compiler caches, dependencies, and local runtime files stay ignored; a deployment archive is temporary and removed after successful publication.
-
-## Pilot boundaries
-
-Stripe checkout/payouts/refunds, SMS, external calendar delivery, AI, voice, provider verification, public consumer identity, worker accounts, multi-manager roles, routing, skills, taxes, and payroll are not implemented. The email adapter and delivery queue are implemented but remain disabled pending service configuration and real delivery checks. Unattended scheduler activation, external incident alerting, and production D1/R2 recovery verification remain deployment prerequisites. A recorded issue is an in-app provider review, not a message to an external support team.
-
-Plans stop after four reservations; they are not indefinite subscriptions. Prices and durations are pilot estimates for the selected scope. Status actions can be exercised in advance for demonstrations. Use fictional addresses and instructions; do not enter access codes. Profile photos and sample reviews are illustrative. Fonts use Google Fonts and interiors/portraits use Unsplash.
+Use fictional details and no entry codes. Photos and sample profiles are illustrative. Do not promise screening, insurance, food-handling certification, arrival verification, automatic replacement or customer satisfaction based on this pilot. Passing software tests does not establish service demand or operational readiness.

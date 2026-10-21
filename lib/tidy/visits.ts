@@ -20,13 +20,13 @@ export async function visitRoute(req:Request,parts:string[],user:User){
  if(parts[0]!=='bookings'||!parts[1])return null;
  const {b,c,snapshot}=await authorizedBooking(parts[1],user),action=parts[2];
  if(parts.length===2&&req.method==='GET'){
-  const timeline=await all('SELECT id,actor_name,kind,message,created_at FROM events WHERE booking_id=? ORDER BY created_at,id',b.id);
+  const timeline=await all('SELECT id,actor_name,kind,message,created_at FROM events WHERE booking_id=? ORDER BY created_at,rowid',b.id);
   const pictures=await all('SELECT id,content_type,created_at FROM photos WHERE booking_id=? ORDER BY created_at',b.id);
   const owner=c.owner_id===user.userId,slot=(await first('SELECT s.*,t.name AS team_name FROM slots s JOIN team t ON t.id=s.team_id WHERE s.id=?',b.slot_id))!;
   const candidates=owner&&['confirmed','needs_cover'].includes(b.status)?(await freeSlots(c,slot.date,slot.date,b.id)).filter(s=>s.id!==slot.id&&s.start===slot.start&&fits(s,{minutes:b.minutes},snapshot)):[];
   const members=owner?await all('SELECT id,name FROM team WHERE company_id=?',c.id):[];
   const issues=(await all('SELECT * FROM incidents WHERE booking_id=? ORDER BY created_at',b.id)).map(i=>{const issue=incidentDetail(i);if(!owner)delete issue.owner_id;return issue;});
-  return json({booking:decode({...b,date:slot.date,start:slot.start,team_name:slot.team_name}),timeline,issues,photos:pictures.map(p=>({...p,url:'/api/tidy/photos/'+p.id})),owner,candidates:candidates.map(s=>({id:s.id,start:s.start,end:s.end,teamName:members.find(t=>t.id===s.team_id)?.name||'Available cleaner',reason:'Available at the same arrival time with enough time for this clean.'}))});
+  return json({booking:decode({...b,date:slot.date,start:slot.start,team_name:slot.team_name}),timeline,issues,photos:pictures.map(p=>({...p,url:'/api/tidy/photos/'+p.id})),owner,candidates:candidates.map(s=>({id:s.id,start:s.start,end:s.end,teamName:members.find(t=>t.id===s.team_id)?.name||'Available cleaner',reason:'Declared service capability and sufficient capacity at the same arrival. Review household suitability and travel.'}))});
  }
  if(req.method!=='POST')return null;
  if(action==='cancel'){

@@ -12,7 +12,8 @@ function meaningful(value:unknown,label:string){
  if(note.length<12||note.split(/\s+/).length<3)fail(`Add a specific ${label} of at least 12 characters and three words.`);
  return note;
 }
-async function history(incidentId:string){return all('SELECT id,actor_name,kind,message,created_at FROM incident_updates WHERE incident_id=? ORDER BY created_at,id',incidentId);}
+// Preserve insertion order when multiple updates share a millisecond.
+async function history(incidentId:string){return all('SELECT id,actor_name,kind,message,created_at FROM incident_updates WHERE incident_id=? ORDER BY created_at,rowid',incidentId);}
 
 // The incident version, history, and booking activity commit together. A stale
 // request produces neither a misleading update nor a customer notification.

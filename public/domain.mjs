@@ -1,8 +1,9 @@
 /** @type {Record<string,{name:string,zone:string,area:string}>} */
 export const MARKETS = {sf:{name:'San Francisco',zone:'America/Los_Angeles',area:'San Francisco, CA'},nova:{name:'Northern Virginia',zone:'America/New_York',area:'Arlington & Alexandria, VA'}};
-export const SERVICE_NAMES={standard:'Standard cleaning',deep:'Deep cleaning',turnover:'Rental turnover'};
+export const SERVICE_NAMES={standard:'Standard cleaning',deep:'Deep cleaning',turnover:'Rental turnover',meal_prep:'In-home meal preparation',laundry:'Laundry & linen care',household:'Household reset'};
+export const TIMED_SERVICES=['meal_prep','laundry','household'];
 export const ADDONS=[{id:'oven',name:'Inside oven',price:2500,minutes:30},{id:'fridge',name:'Inside fridge',price:2000,minutes:30},{id:'linen',name:'Linen change & laundry',price:3000,minutes:60},{id:'restock',name:'Restock guest supplies',price:1500,minutes:15}];
-export const CHECKLISTS={standard:['Kitchen surfaces cleaned','Bathrooms refreshed','Floors vacuumed & mopped','Dusting & final walkthrough'],deep:['Kitchen surfaces & cabinet fronts','Bathroom buildup & fixtures','Floors, edges & baseboards','High-touch surfaces & detailed dusting','Final walkthrough'],turnover:['Kitchen & bathrooms guest-ready','Floors & surfaces cleaned','Beds and linens checked','Guest supplies checked','Damage or maintenance issues noted','Final guest-ready walkthrough']};
+export const CHECKLISTS={standard:['Kitchen surfaces cleaned','Bathrooms refreshed','Floors vacuumed & mopped','Dusting & final walkthrough'],deep:['Kitchen surfaces & cabinet fronts','Bathroom buildup & fixtures','Floors, edges & baseboards','High-touch surfaces & detailed dusting','Final walkthrough'],turnover:['Kitchen & bathrooms guest-ready','Floors & surfaces cleaned','Beds and linens checked','Guest supplies checked','Damage or maintenance issues noted','Final guest-ready walkthrough'],meal_prep:['Confirm agreed menu, ingredients and dietary instructions','Prepare the agreed dishes','Store and label food as agreed','Clean kitchen and report any exceptions'],laundry:['Confirm care labels and agreed items','Wash and dry using agreed instructions','Fold and put away agreed items','Report unfinished or special-care items'],household:['Confirm task priorities and time budget','Complete agreed household tasks','Record unfinished work and exceptions','Final household walkthrough']};
 export class AppError extends Error{constructor(message,status=400){super(message);this.status=status;}}
 /** @returns {never} */
 export const fail=(message,status=400)=>{throw new AppError(message,status);};
@@ -18,14 +19,18 @@ export function quote(input,rate,services){
  const beds=number(input.beds,0,5,'bedroom count'),baths=number(input.baths,1,4,'bathroom count');
  if(!['once','weekly','biweekly'].includes(input.frequency))fail('Choose a cleaning frequency.');
  if(!Array.isArray(input.addons)||new Set(input.addons).size!==input.addons.length||input.addons.some(id=>!ADDONS.some(a=>a.id===id)))fail('Invalid add-ons.');
- const baseHours=Math.ceil((1+beds*.65+baths*.45)*({standard:1,deep:1.65,turnover:1.2}[input.service])*2)/2;
+ const timed=TIMED_SERVICES.includes(input.service);
+ const reserved=timed?number(input.durationMinutes??180,60,480,'reserved minutes'):0;
+ if(timed&&reserved%30)fail('Reserve household services in 30-minute increments.');
+ if(timed&&input.addons.length)fail('Include household tasks in the agreed time budget rather than cleaning add-ons.');
+ const baseHours=timed?reserved/60:Math.ceil((1+beds*.65+baths*.45)*({standard:1,deep:1.65,turnover:1.2}[input.service])*2)/2;
  const selected=ADDONS.filter(a=>input.addons.includes(a.id));
  const addonMinutes=selected.reduce((sum,a)=>sum+a.minutes,0),duration=baseHours*60+addonMinutes;
- const discount=input.frequency==='weekly'?.15:input.frequency==='biweekly'?.1:0;
+ const discount=timed?0:input.frequency==='weekly'?.15:input.frequency==='biweekly'?.1:0;
  const cleaning=Math.round(baseHours*rate*(1-discount)),extras=selected.reduce((sum,a)=>sum+a.price,0),fee=Math.round((cleaning+extras)*.1);
  return {hours:duration/60,baseHours,addonMinutes,minutes:duration,discount,cleaning,extras,fee,total:cleaning+extras+fee};
 }
-export function fits(slot,q,input){if(!slot.active||slot.end-slot.start<q.minutes)return false;if(input.service==='turnover'){const checkout=minutes(input.checkout),checkin=minutes(input.checkin);if(slot.start<checkout||slot.start+q.minutes>checkin)return false;}return true;}
+export function fits(slot,q,input){if(!slot.active||slot.end-slot.start<q.minutes)return false;if(slot.services!==undefined){let services;try{services=typeof slot.services==='string'?JSON.parse(slot.services):slot.services;}catch{return false;}if(!Array.isArray(services)||!services.includes(input.service))return false;}if(input.service==='turnover'){const checkout=minutes(input.checkout),checkin=minutes(input.checkin);if(slot.start<checkout||slot.start+q.minutes>checkin)return false;}return true;}
 export function canReadBooking(userId,booking,company){return booking.customer_id===userId||company.owner_id===userId;}
 export function requireOwner(userId,company){if(!company||company.owner_id!==userId)fail('You do not manage this company.',403);}
 export function requireTransition(status,next){const transitions={confirmed:['en_route','in_progress','cancelled','needs_cover'],en_route:['in_progress','needs_cover','cancelled'],in_progress:['completed','needs_cover'],needs_cover:['confirmed','cancelled'],completed:[],cancelled:[]};if(!transitions[status]?.includes(next))fail('This booking changed. Refresh and try again.',409);}

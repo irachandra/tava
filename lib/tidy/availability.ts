@@ -3,7 +3,7 @@ import {addDays,planSeries} from '../../public/rules.mjs';
 import {all,activeStates,type Row} from './store';
 
 export async function freeSlots(c:Row,date:string,end=date,ignore=''){
- return all(`SELECT s.* FROM slots s JOIN team t ON t.id=s.team_id AND t.company_id=s.company_id WHERE s.company_id=? AND s.date>=? AND s.date<=? AND s.active=1 AND t.active=1 AND NOT EXISTS(SELECT 1 FROM bookings b WHERE b.slot_id=s.id AND b.status IN ${activeStates} AND b.id!=?) ORDER BY s.date,s.start,s.team_id`,c.id,date,end,ignore);
+ return all(`SELECT s.*,t.name AS team_name,t.services FROM slots s JOIN team t ON t.id=s.team_id AND t.company_id=s.company_id WHERE s.company_id=? AND s.date>=? AND s.date<=? AND s.active=1 AND t.active=1 AND NOT EXISTS(SELECT 1 FROM bookings b WHERE b.slot_id=s.id AND b.status IN ${activeStates} AND b.id!=?) ORDER BY s.date,s.start,s.team_id`,c.id,date,end,ignore);
 }
 
 export async function availability(c:Row,input:Row,ignore='',lookAhead=0){

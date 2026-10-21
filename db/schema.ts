@@ -9,6 +9,7 @@ export const companies = sqliteTable('companies', {
 export const team = sqliteTable('team', {
   id: text('id').primaryKey(), companyId: text('company_id').notNull().references(()=>companies.id),
   name: text('name').notNull(), role: text('role').notNull(), active: integer('active').notNull().default(1),
+  services:text('services').notNull().default('["standard","deep","turnover"]'),
 });
 export const slots = sqliteTable('slots', {
   id: text('id').primaryKey(), companyId: text('company_id').notNull().references(()=>companies.id),
@@ -30,6 +31,11 @@ export const incidents = sqliteTable('incidents', {
   ownerId:text('owner_id'),ownerName:text('owner_name'),resolutionNote:text('resolution_note'),
   updatedAt:text('updated_at').notNull().default(''),version:integer('version').notNull().default(0),
 });
+export const serviceRequests=sqliteTable('service_requests',{
+ id:text('id').primaryKey(),companyId:text('company_id').notNull().references(()=>companies.id),payload:text('payload').notNull(),
+ status:text('status').notNull().default('open'),bookingId:text('booking_id').references(()=>bookings.id),version:integer('version').notNull().default(0),
+ createdAt:text('created_at').notNull(),updatedAt:text('updated_at').notNull(),
+},t=>[index('service_requests_company_status').on(t.companyId,t.status,t.createdAt)]);
 export const events = sqliteTable('events', {
   id: text('id').primaryKey(), bookingId: text('booking_id').notNull().references(()=>bookings.id),
   actorId: text('actor_id').notNull(), actorName: text('actor_name').notNull(), kind: text('kind').notNull(),

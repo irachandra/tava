@@ -28,7 +28,7 @@ export const provider=id=>[...(state.data?.companies||[]),...(state.data?.sample
 export const avatar=p=>p.avatar?`<img class="provider-avatar" src="${esc(p.avatar)}" alt="">`:`<span class="provider-avatar company-avatar" aria-hidden="true">✳</span>`;
 export const empty=(title,description,action='')=>`<div class="empty"><span class="empty-symbol" aria-hidden="true">✳</span><h3>${esc(title)}</h3><p>${esc(description)}</p>${action}</div>`;
 export const button=(label,action,kind='outline-button',extra='')=>`<button class="${kind}" data-action="${action}" ${extra}>${label}</button>`;
-export function status(b){return `<span class="status ${esc(b.status)}">${({confirmed:'Confirmed · pilot',needs_cover:'Replacement needed',en_route:'On the way',in_progress:'Cleaning',completed:'Completed',cancelled:'Cancelled'})[b.status]||esc(b.status)}</span>`;}
+export function status(b){return `<span class="status ${esc(b.status)}">${({confirmed:'Confirmed · pilot',needs_cover:'Replacement needed',en_route:'On the way',in_progress:'In progress',completed:'Completed',cancelled:'Cancelled'})[b.status]||esc(b.status)}</span>`;}
 
 export function openDialog(title,body,footer='',options={}){
  const modal=$('#modal'),wasOpen=modal.open,current=document.activeElement;

@@ -10,9 +10,9 @@ function fixture({sameAccount=false,optin=true}={}){
  const folder=new URL('../drizzle/',import.meta.url);
  for(const file of readdirSync(folder).filter(f=>/^\d+.*\.sql$/.test(f)).sort())sqlite.exec(readFileSync(new URL(file,folder),'utf8'));
  sqlite.prepare('INSERT INTO companies VALUES(?,?,?,?,?,?,?,?,?,?)').run('c',sameAccount?'customer':'owner','Demo','nova','company',4800,'Description','["standard"]',1,at(NOW));
- sqlite.exec("INSERT INTO team VALUES('t','c','Cleaner','Cleaner',1); INSERT INTO slots VALUES('s','c','t','2026-10-22',660,1080,1); INSERT INTO slots VALUES('s2','c','t','2026-10-23',660,1080,1);");
+ sqlite.exec("INSERT INTO team(id,company_id,name,role,active) VALUES('t','c','Cleaner','Cleaner',1); INSERT INTO slots VALUES('s','c','t','2026-10-22',660,1080,1); INSERT INTO slots VALUES('s2','c','t','2026-10-23',660,1080,1);");
  for(const account of ['customer','owner'])sqlite.prepare('INSERT INTO notification_preferences VALUES(?,?,?,?)').run(account,account+'@example.test',optin?1:0,at(NOW));
- sqlite.prepare('INSERT INTO bookings VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)').run('b','customer','c','s','confirmed','{}','[]',10000,0,1000,11000,180,'request',at(NOW),at(NOW));
+ sqlite.prepare('INSERT INTO bookings VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)').run('b','customer','c','s','confirmed','{"service":"standard"}','[]',10000,0,1000,11000,180,'request',at(NOW),at(NOW));
  const event=(id='event',kind='booked')=>sqlite.prepare('INSERT INTO events VALUES(?,?,?,?,?,?,?)').run(id,'b','owner','Provider',kind,'An intentionally private message with an address',at(NOW));
  const db={prepare(query){let args=[];return {bind(...values){args=values;return this;},async all(){return {results:sqlite.prepare(query).all(...args)};},async first(){return sqlite.prepare(query).get(...args)||null;},async run(){const result=sqlite.prepare(query).run(...args);return {meta:{changes:Number(result.changes)}};}};}};
  const delivery=userId=>sqlite.prepare('SELECT d.* FROM notification_deliveries d JOIN notifications n ON n.id=d.notification_id WHERE n.user_id=? ORDER BY n.id LIMIT 1').get(userId);
@@ -82,9 +82,9 @@ test('reminder generation respects the background deadline without discarding fu
 test('bounded reminder batches advance past already-notified visits on the next tick',async()=>{
  const f=fixture(),now=Date.parse('2026-10-21T16:00:00Z'),markets={nova:{zone:'America/New_York'}};
  for(let i=0;i<25;i++){
-  f.sqlite.prepare('INSERT INTO team VALUES(?,?,?,?,1)').run('team-'+i,'c','Cleaner '+i,'Cleaner');
+  f.sqlite.prepare('INSERT INTO team(id,company_id,name,role,active) VALUES(?,?,?,?,1)').run('team-'+i,'c','Cleaner '+i,'Cleaner');
   f.sqlite.prepare('INSERT INTO slots VALUES(?,?,?,?,?,?,1)').run('slot-'+i,'c','team-'+i,'2026-10-22',660,1080);
-  f.sqlite.prepare('INSERT INTO bookings VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)').run('booking-'+i,'customer','c','slot-'+i,'confirmed','{}','[]',10000,0,1000,11000,180,'request-'+i,at(NOW),at(NOW));
+  f.sqlite.prepare('INSERT INTO bookings VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)').run('booking-'+i,'customer','c','slot-'+i,'confirmed','{"service":"standard"}','[]',10000,0,1000,11000,180,'request-'+i,at(NOW),at(NOW));
  }
  assert.equal(await enqueueDueReminders(f.db,markets,now),40);assert.equal(await enqueueDueReminders(f.db,markets,now),12);assert.equal(await enqueueDueReminders(f.db,markets,now),0);
  assert.equal(f.sqlite.prepare('SELECT count(*) n FROM notifications').get().n,52);f.sqlite.close();

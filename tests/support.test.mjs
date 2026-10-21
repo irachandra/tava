@@ -23,7 +23,7 @@ function fixture(){
  for(const [id,owner] of [['company','provider'],['other-company','stranger']])run("INSERT INTO companies(id,owner_id,name,market,kind,rate,description,services,published,created_at) VALUES(?,?,?,'nova','company',4500,'Fixture','[]',1,'2026-01-01')",id,owner,id);
  run("INSERT INTO team(id,company_id,name,role,active) VALUES('cleaner','company','Test Cleaner','Cleaner',1)");
  run("INSERT INTO slots(id,company_id,team_id,date,start,end,active) VALUES('slot','company','cleaner','2020-01-01',600,1080,1)");
- run("INSERT INTO bookings(id,customer_id,company_id,slot_id,status,snapshot,checklist,cleaning,extras,fee,total,minutes,request_key,created_at,updated_at) VALUES('booking','customer','company','slot','confirmed','{\"market\":\"nova\"}','[]',10000,0,1000,11000,120,'fixture','2026-01-01','2026-01-01')");
+ run("INSERT INTO bookings(id,customer_id,company_id,slot_id,status,snapshot,checklist,cleaning,extras,fee,total,minutes,request_key,created_at,updated_at) VALUES('booking','customer','company','slot','confirmed','{\"market\":\"nova\",\"service\":\"standard\"}','[]',10000,0,1000,11000,120,'fixture','2026-01-01','2026-01-01')");
  const users={provider:{userId:'provider',displayName:'Provider Owner',email:'provider@example.test'},customer:{userId:'customer',displayName:'Customer',email:'customer@example.test'},stranger:{userId:'stranger',displayName:'Other Owner',email:'stranger@example.test'}};
  const issue=(id='issue',kind='service')=>run("INSERT INTO incidents(id,booking_id,company_id,reason,status,kind,created_at) VALUES(?,'booking','company','Please review this service','open',?,'2026-01-01')",id,kind);
  const get=id=>db.prepare('SELECT * FROM incidents WHERE id=?').get(id);
