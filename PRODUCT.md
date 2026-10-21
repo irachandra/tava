@@ -84,16 +84,16 @@ For money decisions, distinguish booking value from Tidy revenue. Calculate cont
 
 ## What exists and what blocks launch
 
-The private pilot includes discovery, quotes, capacity checks, reservations, four-visit plans, saved properties, provider onboarding, team scheduling, coverage review, customer issues, checklists, protected photos, and visit history. The [README](README.md) is the detailed inventory and records the current tests.
+The private pilot includes discovery, quotes, capacity checks, reservations, four-visit plans, saved properties, provider onboarding, team scheduling, coverage review, checklists, protected photos, and visit history. It now also includes a notification inbox and tracked email queue, support ownership/priorities/history, account-scoped diagnostics, abuse limits, and an isolated multi-account rehearsal with local database/photo recovery. The [README](README.md) is the detailed inventory; [OPERATIONS.md](OPERATIONS.md) covers service configuration and recovery.
 
 Before accepting paid public bookings, the product needs:
 
 - Public customer identity, worker access, and appropriate company roles.
 - Customer checkout, provider onboarding and payouts, payment reconciliation, refunds, and cancellation terms that match the implementation.
 - Real providers with confirmed service areas, supplies, scope, pricing, capacity, and verification procedures.
-- Reliable booking notifications and reminders with delivery tracking and retries.
+- Activation and real-recipient verification of the implemented email transport, plus a verified unattended processor for reminders and retries. SMS is an optional additional channel.
 - An owned support process for no-shows, quality issues, disputes, and damage, with truthful customer-facing policies.
-- Address and travel validation, monitoring, recovery procedures, and operating checks using real pilot conditions.
+- Address and travel validation, operator alerting, verified hosted recovery access, and operating checks using real pilot conditions. Local recovery and application diagnostics are implemented and rehearsed.
 
 The current demonstration permits status changes ahead of a visit, uses illustrative profiles/reviews, and has no live dispatch or external support delivery. Use fictional customer details during testing.
 
@@ -110,8 +110,8 @@ The private pilot is implemented. The stages below are proposed next steps, not 
 | Stage | Work | Completion evidence |
 | --- | --- | --- |
 | 1. Validate the service | Choose one initial service area and recruit real independent cleaners and companies. Validate scope, durations, prices, supplies, and assignment policy with both customer groups. | Participating providers confirm the offer and capacity; the launch area and commercial assumptions are recorded. |
-| 2. Test the full workflow | Observe customer booking, company onboarding, call-out recovery, completion, and rebooking. Fix confusing steps and instrument the search-to-repeat-booking path. | Users complete the core journeys; scheduling and ownership checks pass; remaining issues are tracked. |
-| 3. Prepare paid operations | Finalize fees, cancellation/refund terms, verification, and support ownership. Implement public identity and roles, payments and payouts, reliable notifications, monitoring, and recovery. | Test payments, refunds, failed deliveries, access boundaries, and incident recovery work end to end; support has an owner. |
+| 2. Test the full workflow | Automated separate-account booking, recurrence, coverage, support, photo access, and local recovery rehearsals pass. Next, observe real participants using the journeys and instrument search-to-repeat-booking conversion. | Participants complete the core journeys; automated checks remain green; observed issues are tracked. |
+| 3. Prepare paid operations | Support workflow, tracked notification queue/email adapter, diagnostics, request limits, and local recovery tests are implemented. Connect email, activate unattended processing, verify hosted recovery, and name operators. Public identity/roles and payments/payouts remain separate implementation work after commercial choices. | Real-recipient delivery, payments/refunds, access boundaries, and hosted incident recovery work end to end; support has a named operator. |
 | 4. Run a controlled paid pilot | Open only the validated service area with confirmed provider capacity. Review completion reliability, repeat usage, provider retention, issues, and contribution economics. | Real bookings produce enough evidence to decide what to improve, pause, or expand; thresholds are agreed before expansion. |
 | 5. Expand selectively | Consider more neighborhoods, ongoing recurring billing, deeper company tools, and automation where measured demand supports them. | Each addition has a demonstrated customer or provider need and an operating model that can support it. |
 

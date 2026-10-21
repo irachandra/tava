@@ -26,6 +26,9 @@ export const incidents = sqliteTable('incidents', {
   id: text('id').primaryKey(), bookingId: text('booking_id').notNull().references(()=>bookings.id),
   companyId: text('company_id').notNull().references(()=>companies.id), reason: text('reason').notNull(),
   status: text('status').notNull(), kind: text('kind').notNull().default('coverage'), createdAt: text('created_at').notNull(), resolvedAt: text('resolved_at'),
+  supportState:text('support_state').notNull().default('open'),priority:text('priority').notNull().default('normal'),
+  ownerId:text('owner_id'),ownerName:text('owner_name'),resolutionNote:text('resolution_note'),
+  updatedAt:text('updated_at').notNull().default(''),version:integer('version').notNull().default(0),
 });
 export const events = sqliteTable('events', {
   id: text('id').primaryKey(), bookingId: text('booking_id').notNull().references(()=>bookings.id),
@@ -46,3 +49,28 @@ export const properties = sqliteTable('properties', {
  kind:text('kind').notNull(), notes:text('notes').notNull().default(''), checkout:text('checkout').notNull().default('11:00'),
  checkin:text('checkin').notNull().default('18:00'), updatedAt:text('updated_at').notNull(),
 },t=>[index('properties_user').on(t.userId)]);
+
+export const incidentUpdates=sqliteTable('incident_updates',{
+ id:text('id').primaryKey(),incidentId:text('incident_id').notNull().references(()=>incidents.id),bookingId:text('booking_id').notNull().references(()=>bookings.id),
+ actorId:text('actor_id').notNull(),actorName:text('actor_name').notNull(),kind:text('kind').notNull(),message:text('message').notNull(),createdAt:text('created_at').notNull(),
+},t=>[index('incident_updates_incident').on(t.incidentId,t.createdAt)]);
+export const notificationPreferences=sqliteTable('notification_preferences',{
+ userId:text('user_id').primaryKey(),email:text('email').notNull(),emailEnabled:integer('email_enabled').notNull().default(0),updatedAt:text('updated_at').notNull(),
+});
+export const notifications=sqliteTable('notifications',{
+ id:text('id').primaryKey(),userId:text('user_id').notNull(),bookingId:text('booking_id').notNull().references(()=>bookings.id),eventId:text('event_id').references(()=>events.id),slotId:text('slot_id').references(()=>slots.id),
+ sourceKey:text('source_key').notNull(),kind:text('kind').notNull(),title:text('title').notNull(),body:text('body').notNull(),createdAt:text('created_at').notNull(),readAt:text('read_at'),
+},t=>[uniqueIndex('notifications_user_source').on(t.userId,t.sourceKey),index('notifications_user_created').on(t.userId,t.createdAt)]);
+export const notificationDeliveries=sqliteTable('notification_deliveries',{
+ id:text('id').primaryKey(),notificationId:text('notification_id').notNull().references(()=>notifications.id),channel:text('channel').notNull().default('email'),status:text('status').notNull().default('disabled'),
+ attempts:integer('attempts').notNull().default(0),nextAttemptAt:text('next_attempt_at').notNull(),leaseToken:text('lease_token'),leaseUntil:text('lease_until'),lastError:text('last_error'),providerId:text('provider_id'),sentAt:text('sent_at'),updatedAt:text('updated_at').notNull(),
+},t=>[uniqueIndex('notification_deliveries_channel').on(t.notificationId,t.channel),index('notification_deliveries_due').on(t.status,t.nextAttemptAt)]);
+export const requestLimits=sqliteTable('request_limits',{
+ key:text('key').primaryKey(),count:integer('count').notNull(),expiresAt:text('expires_at').notNull(),
+},t=>[index('request_limits_expiry').on(t.expiresAt)]);
+export const requestFailures=sqliteTable('request_failures',{
+ id:text('id').primaryKey(),userId:text('user_id'),route:text('route').notNull(),method:text('method').notNull(),status:integer('status').notNull(),category:text('category').notNull(),createdAt:text('created_at').notNull(),
+},t=>[index('request_failures_user_date').on(t.userId,t.createdAt)]);
+export const workerJobs=sqliteTable('worker_jobs',{
+ id:text('id').primaryKey(),source:text('source').notNull(),status:text('status').notNull(),startedAt:text('started_at').notNull(),finishedAt:text('finished_at'),leaseUntil:text('lease_until').notNull(),nextRunAt:text('next_run_at').notNull(),summary:text('summary'),
+});

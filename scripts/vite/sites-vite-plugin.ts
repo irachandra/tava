@@ -9,6 +9,14 @@ const localUserId = "local_seedy";
 const localEmail = "seedy@sites.test";
 const localFullName = "Seedy";
 const localCookieName = "__sites_local_auth";
+// Test accounts exist only inside this loopback-only development middleware.
+// Hosted builds continue to trust the managed Sites identity exclusively.
+const localPersonas: Record<string, { id: string; email: string; name: string }> = {
+  "1": { id: localUserId, email: localEmail, name: localFullName },
+  "rehearsal-provider": { id: "local_rehearsal_provider", email: "provider@rehearsal.invalid", name: "Rehearsal Provider" },
+  "rehearsal-customer": { id: "local_rehearsal_customer", email: "customer@rehearsal.invalid", name: "Rehearsal Customer" },
+  "rehearsal-stranger": { id: "local_rehearsal_stranger", email: "stranger@rehearsal.invalid", name: "Rehearsal Stranger" },
+};
 const localHosts = new Set(["localhost", "127.0.0.1", "::1"]);
 const localAddresses = new Set(["127.0.0.1", "::1", "::ffff:127.0.0.1"]);
 const authPaths = new Set([
@@ -105,13 +113,14 @@ export function sites({ mockAuth = true } = {}): Plugin {
         const signIn = url.pathname === "/signin-with-chatgpt";
         const signOut = url.pathname === "/signout-with-chatgpt";
         if (!signIn && !signOut) {
-          if (signInCookies.length === 1 && signInCookies[0] === "1") {
-            setHeader(request, "oai-authenticated-user-id", localUserId);
-            setHeader(request, "oai-authenticated-user-email", localEmail);
+          const persona = signInCookies.length === 1 && Object.hasOwn(localPersonas, signInCookies[0]) ? localPersonas[signInCookies[0]] : undefined;
+          if (persona) {
+            setHeader(request, "oai-authenticated-user-id", persona.id);
+            setHeader(request, "oai-authenticated-user-email", persona.email);
             setHeader(
               request,
               "oai-authenticated-user-full-name",
-              localFullName,
+              persona.name,
             );
             setHeader(
               request,
@@ -128,6 +137,12 @@ export function sites({ mockAuth = true } = {}): Plugin {
           request.headers["sec-fetch-site"] === "cross-site"
         ) {
           respond(response, 403);
+          return;
+        }
+
+        const persona = url.searchParams.get("persona") || "1";
+        if (signIn && !Object.hasOwn(localPersonas, persona)) {
+          respond(response, 400);
           return;
         }
 
@@ -163,7 +178,7 @@ export function sites({ mockAuth = true } = {}): Plugin {
         );
         response.setHeader(
           "Set-Cookie",
-          `${localCookieName}=${signIn ? "1" : ""}; Path=/; ${
+          `${localCookieName}=${signIn ? persona : ""}; Path=/; ${
             signOut ? "Max-Age=0; " : ""
           }HttpOnly; SameSite=Lax${secure ? "; Secure" : ""}`,
         );

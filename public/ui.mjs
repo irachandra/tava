@@ -20,7 +20,7 @@ export function toast(message,kind='info'){
 export async function api(path,options={}){
  const r=await fetch('/api/tidy/'+path,{...options,headers:{...(options.body instanceof FormData?{}:{'Content-Type':'application/json'}),...options.headers}});
  const value=await r.json().catch(()=>({error:'Unexpected response. Please try again.'}));
- if(!r.ok){const e=new Error(value.error||'Please try again.');e.status=r.status;throw e;}
+ if(!r.ok){const reference=value.requestId||r.headers.get('X-Tidy-Request-ID');const suffix=r.status>=500&&reference?' Reference: '+reference:'';const e=new Error((value.error||'Please try again.')+suffix);e.status=r.status;throw e;}
  return value;
 }
 export const post=(path,data={})=>api(path,{method:'POST',body:JSON.stringify(data)});

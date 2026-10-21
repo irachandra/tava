@@ -4,6 +4,7 @@ import hostingConfig from "./.openai/hosting.json";
 import { readExecutionProfile } from "./scripts/execution-profile.mjs";
 import { configureToolEnvironment } from "./scripts/tool-environment.mjs";
 import { sites } from "./scripts/vite/sites-vite-plugin";
+import path from "node:path";
 
 const SITE_CREATOR_PLACEHOLDER_DATABASE_ID =
   "00000000-0000-4000-8000-000000000000";
@@ -36,8 +37,16 @@ const localBindingConfig = {
     : [],
 };
 
-export default defineConfig(async () => {
+export default defineConfig(async ({ command }) => {
   configureToolEnvironment(process.cwd());
+  const rehearsalState = process.env.TIDY_REHEARSAL_STATE;
+  if (rehearsalState) {
+    const allowedRoot = path.resolve(process.cwd(), ".wrangler", "rehearsal");
+    const relative = path.relative(allowedRoot, rehearsalState);
+    if (managedLinux || command !== "serve" || !path.isAbsolute(rehearsalState) || !relative || relative.startsWith("..") || path.isAbsolute(relative)) {
+      throw new Error("Rehearsal state must be a child of .wrangler/rehearsal in portable development only.");
+    }
+  }
 
   // Wrangler snapshots its log path while the Cloudflare plugin is imported.
   const { cloudflare } = await import("@cloudflare/vite-plugin");
@@ -55,9 +64,15 @@ export default defineConfig(async () => {
       vinext(),
       sites({ mockAuth: !managedLinux }),
       cloudflare({
+        ...(rehearsalState ? { persistState: { path: rehearsalState } } : {}),
         viteEnvironment: { name: "rsc", childEnvironments: ["ssr"] },
         inspectorPort: false,
-        config: localBindingConfig,
+        config: {
+          ...localBindingConfig,
+          // Wrangler otherwise lets .dev.vars override config.vars. An empty
+          // declared-secret list excludes all live credentials in rehearsals.
+          ...(rehearsalState ? { vars: { TIDY_NOTIFICATIONS_ENABLED: "false" }, secrets: { required: [] } } : {}),
+        },
       }),
     ],
   };

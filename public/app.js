@@ -5,10 +5,14 @@ import {startBooking,bookingAction,bookingChange,captureBooking,nextBooking} fro
 import {renderBookings,visitAction,saveChecklist,refreshReschedule,submitVisit,submitNote,preserveNote,uploadPhoto} from './visits-ui.mjs';
 import {renderBusiness,workspaceAction,submitWorkspace} from './workspace-ui.mjs';
 import {renderProperties,propertyAction,submitProperty,applyProperty} from './properties-ui.mjs';
+import {notificationAction,submitNotificationSettings,refreshNotificationCount} from './notifications-ui.mjs';
+import {supportAction,submitSupport} from './support-ui.mjs';
+import {operationsAction} from './operations-ui.mjs';
 
 async function load(){
  try{state.data=await api('bootstrap');}
  catch(error){if(error.status!==401)throw error;state.data={...await api('catalog'),user:null,workspace:null,bookings:[],jobs:[],team:[],capacity:[],incidents:[],properties:[],saved:[]};}
+ if(state.data.user)await refreshNotificationCount().catch(()=>{});
 }
 function header(){
  const customer=state.view!=='business';
@@ -16,6 +20,7 @@ function header(){
  $('#booking-count').textContent=state.data.bookings.filter(b=>!['completed','cancelled'].includes(b.status)).length;
  $('#account-action').innerHTML=state.data.user?`<span class="account-initial" aria-hidden="true">${esc(state.data.user.name.slice(0,1).toUpperCase())}</span><button class="text-button" data-action="account">Account</button>`:signIn('Sign in');
  $('#role-label').textContent=customer?'Customer':'Provider';
+ $('#notifications-action').hidden=!state.data.user;
 }
 function render(){
  if(!state.data)return;header();
@@ -41,6 +46,9 @@ async function action(b){
  if(b.dataset.action==='account'){openDialog('Your Tidy account.',`<p>${esc(state.data.user.email)}</p><p>Customer records belong to your account. Provider access is checked on the server. Cleaner records are not separate logins in this pilot.</p>`,`<a class="outline-button" target="_top" href="/signout-with-chatgpt?return_to=%2F">Sign out</a>`+button('Close','close','primary'),{kind:'account'});return;}
  if(await bookingAction(b))return;
  if(await catalogAction(b))return;
+ if(await notificationAction(b))return;
+ if(await supportAction(b))return;
+ if(await operationsAction(b))return;
  if(await visitAction(b))return;
  if(await workspaceAction(b))return;
  await propertyAction(b);
@@ -49,7 +57,7 @@ async function action(b){
 document.addEventListener('click',async event=>{
  const link=event.target.closest('[data-book-signin]');if(link){try{sessionStorage.setItem('tidy-book-provider',link.dataset.bookSignin);}catch{}return;}
  const b=event.target.closest('button');if(!b||(b.type==='submit'&&b.form)||state.busy)return;
- const lock=!!(b.dataset.nextStatus||b.dataset.assignSlot||b.dataset.confirmPropertyRemove||b.dataset.removeRecord||['confirm-cancel','demo'].includes(b.dataset.action)||(b.dataset.action==='booking-next'&&state.draft?.step===3));
+ const lock=!!(b.dataset.nextStatus||b.dataset.assignSlot||b.dataset.confirmPropertyRemove||b.dataset.removeRecord||b.dataset.supportCommand||b.dataset.notificationRetry||['confirm-cancel','demo','notifications-process','notifications-read-all'].includes(b.dataset.action)||(b.dataset.action==='booking-next'&&state.draft?.step===3));
  if(lock)state.busy=true;b.disabled=true;
  try{await action(b);}catch(error){toast(error.message,'error');}
  finally{if(lock)state.busy=false;if(b.isConnected)b.disabled=false;}
@@ -63,6 +71,8 @@ document.addEventListener('submit',async event=>{
   else if(form.id==='booking-form')await nextBooking();
   else if(action==='save-property')await submitProperty(form);
   else if(['create-workspace','save-profile','save-team','save-capacity'].includes(action))await submitWorkspace(form,action);
+  else if(['support-update','support-review'].includes(action))await submitSupport(form,action);
+  else if(action==='notification-settings')await submitNotificationSettings(form);
   else if(['save-callout','save-help','resolve-issue','save-reschedule'].includes(action))await submitVisit(form,action);
   else if(form.id==='visit-note-form')await submitNote(form);
  }catch(error){toast(error.message,'error');}
@@ -103,6 +113,7 @@ window.addEventListener('hashchange',()=>{const view=location.hash.slice(1);if([
 $('#app').innerHTML='<div class="loading-state" role="status">Opening your Tidy…</div>';
 load().then(async()=>{
  render();if(state.view==='browse')await runSearch();
+ if(location.hash.startsWith('#visit=')){const id=location.hash.slice(7);if(/^[a-zA-Z0-9-]{1,100}$/.test(id))await visitAction({dataset:{visit:id,role:'customer'}});}
  try{const intent=sessionStorage.getItem('tidy-book-provider');if(intent&&state.data.user){sessionStorage.removeItem('tidy-book-provider');startBooking(intent);}}catch{}
 }).catch(error=>{$('#app').innerHTML=`<div class="container page-content"><h1>We couldn’t open Tidy.</h1><p>${esc(error.message)}</p><button class="primary" data-action="reload-page">Try again</button></div>`;document.querySelector('[data-action=reload-page]').onclick=()=>location.reload();});
 if('serviceWorker' in navigator)navigator.serviceWorker.register('/sw.js').catch(()=>{});

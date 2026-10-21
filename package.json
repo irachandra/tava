@@ -7,7 +7,8 @@
   },
   "scripts": {
     "check": "node scripts/check-app.mjs",
-    "test": "node --test tests/booking.test.mjs tests/flow.test.mjs",
+    "test": "node --test tests/booking.test.mjs tests/flow.test.mjs tests/http.test.mjs tests/notifications.test.mjs tests/support.test.mjs tests/jobs.test.mjs",
+    "test:rehearsal": "node scripts/run-rehearsal.mjs",
     "test:api": "node --test tests/api.test.mjs",
     "install:ci": "node scripts/install-ci.mjs",
     "dev": "node scripts/run-framework.mjs dev",

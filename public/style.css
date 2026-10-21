@@ -311,3 +311,13 @@ footer {display:flex;align-items:center;flex-wrap:wrap;gap:22px;border-top:1px s
  footer {padding:25px 18px;gap:13px 20px;font-size:12px}footer .demo-label {margin-left:0;width:100%}#toast {bottom:16px;font-size:13px;padding:13px 17px}
 }
 @media(prefers-reduced-motion:reduce) {*,*::before,*::after {scroll-behavior:auto!important;animation:none!important;transition:none!important}}
+.notification-list {display:grid;gap:16px;margin-top:20px}
+.notification-item {border:1px solid var(--line,#dce4dc);padding:20px;border-radius:12px;overflow-wrap:anywhere}
+.notification-item.unread {border-left:4px solid #284d3c;background:#f1f6ef}
+.notification-item h3 {margin:7px 0;font-size:19px}
+.notification-item .visit-actions {margin-top:14px}
+.notification-count {display:inline-flex;align-items:center;justify-content:center;min-width:20px;height:20px;border-radius:50%;background:#284d3c;color:#fff;font-size:11px;padding:2px}
+.notification-count[hidden],#notifications-action[hidden] {display:none}
+.health-grid {display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:24px 0}
+.health-grid dd {margin:0;text-align:right}
+@media(max-width:600px) {#notifications-action {font-size:12px;min-height:44px}.notification-item {padding:16px}.notification-item .visit-actions {flex-wrap:wrap}.header-right {flex-wrap:wrap;justify-content:flex-end}.header-right #notifications-action {order:2}}

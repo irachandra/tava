@@ -1,6 +1,7 @@
 import {env} from 'cloudflare:workers';
 import type {ChatGPTUser} from '../../app/chatgpt-auth';
 import {canReadBooking,fail} from '../domain.mjs';
+import {jsonBody} from './http-policy.mjs';
 
 export type User=ChatGPTUser;
 export type Row=Record<string,any>;
@@ -13,9 +14,7 @@ export const first=async(query:string,...args:any[])=>stmt(query,...args).first<
 export const all=async(query:string,...args:any[])=>(await stmt(query,...args).all<Row>()).results;
 export const activeStates="('confirmed','en_route','in_progress')";
 export async function body(req:Request):Promise<Row>{
- if(Number(req.headers.get('content-length')||0)>20000)fail('Request too large.',413);
- const raw=await req.text();if(raw.length>20000)fail('Request too large.',413);
- try{const value=JSON.parse(raw);if(!value||typeof value!=='object'||Array.isArray(value))fail('Invalid request.');return value;}catch{fail('Invalid request.');}
+ return jsonBody(req);
 }
 export const decode=(row:Row)=>({...row,snapshot:JSON.parse(row.snapshot),checklist:JSON.parse(row.checklist)});
 export async function company(companyId:string){const c=await first('SELECT * FROM companies WHERE id=?',companyId);if(!c)fail('Provider not found.',404);return c!;}
