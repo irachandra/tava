@@ -1,0 +1,14 @@
+{
+  "name": "tidy-chef",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Tidy Chef: recurring personal chefs with a guaranteed backup. Private pilot.",
+  "type": "module",
+  "engines": {"node": ">=22.13.0"},
+  "scripts": {
+    "start": "node --no-warnings=ExperimentalWarning server/index.mjs",
+    "reset": "RESET=1 node --no-warnings=ExperimentalWarning server/index.mjs",
+    "test": "node --no-warnings=ExperimentalWarning --test tests/*.test.mjs",
+    "check": "node --check public/app.mjs && node --check public/domain.mjs && node --check server/services.mjs && node --check server/app.mjs"
+  }
+}

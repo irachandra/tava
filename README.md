@@ -2,6 +2,8 @@
 
 A private cleaning marketplace pilot for households, rental hosts, independent cleaners, and companies. Supports San Francisco and Arlington/Alexandria in Northern Virginia. No real dispatch, payments, or external messages.
 
+This branch also contains **Tidy Chef** in [`chef/`](chef/README.md), the personal chef pivot. It is self-contained and runs with `cd chef && npm start`.
+
 Start with the [product vision and direction](PRODUCT.md) for target users, agreed decisions, reference apps, business assumptions, and launch priorities. The [operations runbook](OPERATIONS.md) covers support ownership, delivery configuration, rehearsals, monitoring, and recovery. This README covers the implementation and development workflow.
 
 ## Architecture
