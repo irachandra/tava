@@ -1,4 +1,4 @@
-/* Generated from the Tidy design system tokens.json — edit tokens there, not here. */
+/* Tava design tokens. Color roles: paprika = actions, fig = identity, basil = trust, saffron = highlights, beet = alerts only. */
 @font-face { font-family: Fraunces; src: url('/fonts/Fraunces-latin-full-normal.woff2') format('woff2'); font-weight: 100 900; font-style: normal; font-display: swap; }
 @font-face { font-family: Figtree; src: url('/fonts/Figtree-latin-wght-normal.woff2') format('woff2'); font-weight: 300 900; font-style: normal; font-display: swap; }
 :root {
@@ -16,8 +16,12 @@
   --brand-tint: #fbe3da;
   --fig: #3e2638;
   --on-fig: #fbf7f1;
+  --fig-text: #3e2638;
+  --fig-tint: #efe3ec;
   --saffron: #f2b33d;
   --on-saffron: #22201d;
+  --saffron-tint: #fcefd2;
+  --on-saffron-tint: #7a5100;
   --basil: #2f6b4f;
   --on-basil: #ffffff;
   --basil-tint: #e1efe6;
@@ -57,8 +61,12 @@
     --brand-tint: #3d2219;
     --fig: #85587a;
     --on-fig: #fbf7f1;
+    --fig-text: #e8c9df;
+    --fig-tint: #2e2029;
     --saffron: #f2b33d;
     --on-saffron: #1a1714;
+    --saffron-tint: #3a2e14;
+    --on-saffron-tint: #f2b33d;
     --basil: #6dbb92;
     --on-basil: #10261a;
     --basil-tint: #1f3529;
@@ -71,8 +79,8 @@
     --shadow-pop: 0 12px 40px rgba(0,0,0,0.55);
   }
 }
-.t-display-xl { font: 600 52px/56px var(--font-display); letter-spacing: -1px; font-variation-settings: 'opsz' 96; margin: 0; }
-.t-display { font: 600 34px/40px var(--font-display); letter-spacing: -0.5px; font-variation-settings: 'opsz' 72; margin: 0; }
+.t-display-xl { color: var(--fig-text); font: 600 52px/56px var(--font-display); letter-spacing: -1px; font-variation-settings: 'opsz' 96; margin: 0; }
+.t-display { color: var(--fig-text); font: 600 34px/40px var(--font-display); letter-spacing: -0.5px; font-variation-settings: 'opsz' 72; margin: 0; }
 .t-title { font: 600 24px/30px var(--font-display); letter-spacing: -0.3px; font-variation-settings: 'opsz' 48; margin: 0; }
 .t-price { font: 600 22px/26px var(--font-display); font-variation-settings: 'opsz' 36; margin: 0; }
 .t-heading { font: 700 17px/24px var(--font-sans); margin: 0; }

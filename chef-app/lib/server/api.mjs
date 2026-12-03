@@ -1,7 +1,7 @@
 // HTTP API as a plain Request -> Response function: routing, sessions, sign-in links, same-origin
 // protection, body and rate limits. Runs unchanged on Cloudflare Workers and in Node tests.
 import * as S from './services.mjs';
-import {AppError, fail} from '../domain.mjs';
+import {AppError, fail, BRAND} from '../domain.mjs';
 
 const MAX_BODY = 64 * 1024;
 export const COOKIE = 'tc_session';
@@ -70,7 +70,7 @@ export async function handleApi(req, opts) {
     const sendLink = async login => {
       if (!login) return null;
       const link = `${url.origin}/login/${login.token}`;
-      await mailer(login.user.email, 'Your Tidy sign-in link', `Sign in to Tidy: ${link}\nThis link works once and expires in ${S.LOGIN_MINUTES} minutes.`);
+      await mailer(login.user.email, `Your ${BRAND.name} sign-in link`, `Sign in to ${BRAND.name}: ${link}\nThis link works once and expires in ${S.LOGIN_MINUTES} minutes.`);
       return link;
     };
     if (!user && m !== 'GET' && m !== 'HEAD') await S.hit(db, 'ip:' + ip, 30, 60000, t);
@@ -80,6 +80,7 @@ export async function handleApi(req, opts) {
         case 'GET /health': return {ok: true};
         case 'GET /bootstrap': return {...await S.bootstrap(db, user, t), demo};
         case 'GET /feed': return S.feed(db, q);
+        case 'GET /chefs': return S.browseChefs(db, q);
         case 'GET /chefs/:id': return S.publicChef(db, b);
         case 'POST /auth/link': {
           await S.hit(db, 'email:' + String(body.email || '').toLowerCase(), 5, 10 * 60000, t);

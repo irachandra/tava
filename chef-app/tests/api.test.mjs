@@ -5,7 +5,7 @@ import {freshDb} from './_db.mjs';
 import {handleApi} from '../lib/server/api.mjs';
 
 const NOW = Date.parse('2027-03-01T20:00:00Z');
-const BASE = 'https://tidy.test';
+const BASE = 'https://tava.test';
 let db;
 before(async () => { db = await freshDb(NOW); });
 after(async () => { await db.close(); });
@@ -110,10 +110,25 @@ test('outside demo mode there is no account picker; sign-in is by one-time email
 test('notification emails: one digest per person, each notification emailed once, unread only', async () => {
   const S = await import('../lib/server/services.mjs');
   const sent = [];
-  const n1 = await S.emailDigests(db, async (to, subject, text) => { sent.push({to, subject, text}); }, NOW, 'https://tidy.test');
+  const n1 = await S.emailDigests(db, async (to, subject, text) => { sent.push({to, subject, text}); }, NOW, 'https://tava.test');
   assert.ok(n1 > 0);
   assert.equal(new Set(sent.map(s => s.to)).size, sent.length, 'one email per person');
   assert.equal(await S.emailDigests(db, async () => { throw new Error('should not resend'); }, NOW), 0);
   const failing = await S.emailDigests(db, async () => { throw new Error('down'); }, NOW);
   assert.equal(failing, 0);
+});
+
+test('guests can browse active chefs by neighborhood and service, without private fields', async () => {
+  const all = await (await call('/api/chefs')).json();
+  assert.ok(all.total > 0 && all.chefs.length > 0);
+  const r = await (await call('/api/chefs?neighborhood=noe-valley&service=meal_prep')).json();
+  assert.ok(r.chefs.length > 0 && r.total <= all.total);
+  for (const c of r.chefs) {
+    assert.ok(c.neighborhoods.includes('noe-valley') && c.tiers.includes('meal_prep'));
+    assert.ok(c.dishes.length <= 3);
+    assert.equal(c.user_id, undefined); assert.equal(c.background_check, undefined);
+  }
+  const ids = new Set((await db.all("SELECT id FROM chefs WHERE status='active'")).map(x => x.id));
+  assert.ok(all.chefs.every(c => ids.has(c.id)));
+  assert.equal((await (await call('/api/chefs?neighborhood=nowhere')).json()).total, all.total);
 });

@@ -2,11 +2,12 @@ import './styles/tokens.css';
 import './styles/components.css';
 import './styles/app.css';
 import {AppShell} from '../components/App';
+import {BRAND} from '../lib/domain.mjs';
 
 export const metadata = {
-  title: 'Tidy — same chef every week',
+  title: `${BRAND.name} — ${BRAND.tagline}`,
   description: 'Vetted personal chefs for San Francisco households, with a pre-briefed backup when your chef can\'t make it.',
-  icons: {icon: '/brand/tidy-chef-mark.svg', apple: '/brand/tidy-chef-app-icon.svg'},
+  icons: {icon: BRAND.mark, apple: BRAND.appIcon},
 };
 export const viewport = {
   width: 'device-width', initialScale: 1, viewportFit: 'cover',

@@ -1,13 +1,13 @@
 {
   // Free plan: Workers (100k requests/day), Hyperdrive, Cron Triggers.
-  "name": "tidy-chef",
+  "name": "tava",
   "main": "./worker/index.ts",
   "compatibility_date": "2026-05-22",
   "compatibility_flags": ["nodejs_compat"],
   "observability": {"enabled": true},
-  // Replace with the id printed by: npx wrangler hyperdrive create tidy-chef-db --connection-string="<Supabase direct URL>"
+  // Replace with the id printed by: npx wrangler hyperdrive create tava-db --connection-string="<Supabase direct URL>"
   "hyperdrive": [{"binding": "HYPERDRIVE", "id": "REPLACE_WITH_HYPERDRIVE_ID"}],
-  "vars": {"DEMO": "false", "EMAIL_FROM": "Tidy <hello@example.com>"},
+  "vars": {"DEMO": "false", "EMAIL_FROM": "Tava <hello@example.com>"},
   // Every minute: expire cover offers and move to the next chef. Hourly: keep plans 4 weeks ahead, send email digests.
   "triggers": {"crons": ["* * * * *", "7 * * * *"]}
 }

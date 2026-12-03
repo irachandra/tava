@@ -5,18 +5,19 @@ import {useEffect} from 'react';
 import {Bell} from 'lucide-react';
 import {AppProvider, useApp, api, timeOf, dateLabel} from './lib';
 import {Avatar, Button, Empty, Loading} from './ui';
-import {Landing, LoginLink} from './views/Guest';
+import {Landing, LoginLink, BrowseChefs, SignIn} from './views/Guest';
 import {HouseholdHome, Match, Playbook} from './views/Household';
 import {ChefHome, Availability, ChefProfile} from './views/Chef';
 import {OpsHome} from './views/Ops';
 import {Feed, PublicChef} from './views/Feed';
 import {Visit} from './views/Visit';
+import {BRAND} from '../lib/domain.mjs';
 
 const NAV: Record<string, [string, string][]> = {
   household: [['/', 'My kitchen'], ['/match', 'Find a chef'], ['/playbook', 'Playbook'], ['/feed', 'Feed']],
   chef: [['/', 'Schedule'], ['/availability', 'Availability'], ['/profile', 'Profile'], ['/feed', 'Feed']],
   ops: [['/', 'Operations'], ['/feed', 'Feed']],
-  guest: [['/', 'Welcome'], ['/feed', 'Feed']],
+  guest: [['/', 'Home'], ['/chefs', 'Browse chefs'], ['/feed', 'Feed']],
 };
 
 // The provider and header live in the root layout, so they persist across navigations: state, the toast and
@@ -30,7 +31,7 @@ export default function RouteView() {
   const {boot} = useApp();
   const path = usePathname() || '/';
   if (!boot) return <Loading />;
-  if (boot.error) return <Empty title="We couldn't load Tidy">{boot.error}</Empty>;
+  if (boot.error) return <Empty title={`We couldn't load ${BRAND.name}`}>{boot.error}</Empty>;
   return <Route path={path} role={boot.user?.role || 'guest'} />;
 }
 
@@ -42,20 +43,23 @@ function Shell({children}: {children: React.ReactNode}) {
   return <>
     <a className="sr-only" href="#main">Skip to content</a>
     <header className="topbar"><div className="topbar__in">
-      <Link prefetch={false} href="/" className="logo" aria-label="Tidy home"><img src="/brand/tidy-chef-logo.svg" alt="Tidy chef" width={120} height={30} /></Link>
+      <Link prefetch={false} href="/" className="logo" aria-label={`${BRAND.name} home`}><picture><source srcSet={BRAND.logoReversed} media="(prefers-color-scheme: dark)" /><img src={BRAND.logo} alt={BRAND.name} width={97} height={36} /></picture></Link>
       <nav className="nav" aria-label="Main">{NAV[role].map(([href, label]) =>
         <Link prefetch={false} key={href} href={href} aria-current={(href === '/' ? path === '/' : path.startsWith(href)) ? 'page' : undefined}>{label}</Link>)}</nav>
-      {boot && !boot.error && <Account />}
+      {boot && !boot.error && (boot.user ? <Account /> : <GuestActions path={path} />)}
     </div></header>
     <main id="main" className="page">{children}</main>
   </>;
 }
 
 function Route({path, role}: {path: string, role: string}) {
-  const [, a = '', b = ''] = path.split('/');
+  let [, a = '', b = ''] = path.split('/');
+  if ((a === 'signin' || a === 'join') && role !== 'guest') a = '';   // already signed in: go home
   if (a === 'login') return <LoginLink token={b} />;
   if (a === 'feed') return <Feed />;
   if (a === 'chef' && b) return <PublicChef id={b} />;
+  if (a === 'chefs') return <BrowseChefs />;
+  if ((a === 'signin' || a === 'join') && role === 'guest') return <SignIn key={a} chef={a === 'join'} />;
   if (a === 'visit' && b) return role === 'guest' ? <SignInFirst /> : <Visit id={b} />;
   const views: Record<string, Record<string, () => React.ReactNode>> = {
     guest: {'': () => <Landing />},
@@ -68,8 +72,16 @@ function Route({path, role}: {path: string, role: string}) {
   return role === 'guest' ? <SignInFirst /> : <Empty title="Page not found" action={<Link prefetch={false} className="tc-btn tc-btn--secondary" href="/">Go home</Link>} />;
 }
 
+function GuestActions({path}: {path: string}) {
+  if (path === '/signin' || path === '/join') return null;
+  return <div className="guest-actions">
+    <Link prefetch={false} href="/join" className="guest-actions__cook">Become a chef</Link>
+    <Link prefetch={false} href="/signin" className="tc-btn tc-btn--secondary tc-btn--sm">Sign in</Link>
+  </div>;
+}
+
 function SignInFirst() {
-  return <Empty title="Sign in to see this" action={<Link prefetch={false} className="tc-btn tc-btn--primary" href="/">Sign in</Link>}>Visits and plans are private to your household and your chef.</Empty>;
+  return <Empty title="Sign in to see this" action={<Link prefetch={false} className="tc-btn tc-btn--primary" href="/signin">Sign in</Link>}>Visits and plans are private to your household and your chef.</Empty>;
 }
 
 function Account() {

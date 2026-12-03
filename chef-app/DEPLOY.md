@@ -1,13 +1,13 @@
-# Deploying Tidy on free tiers
+# Deploying Tava on free tiers
 
 Stack: **Cloudflare Workers** (app + API + crons) → **Hyperdrive** (connection pooling) → **Supabase Postgres** (data) → **Resend** (sign-in and notification email).
 Everything below is free to start. The one thing that costs money is a domain, and you only need it to email people other than yourself (see step 4).
 
 Free-tier limits that matter here (checked December 2026; check the providers' pages again before you rely on them):
 
-| Service | Free limit | What it means for Tidy |
+| Service | Free limit | What it means for Tava |
 |---|---|---|
-| Workers | 100,000 requests/day, **10 ms CPU per request**, 5 cron triggers per account | Measured CPU at pilot size is about 2 ms per request (see `npm run bench`). Tidy uses 2 crons. |
+| Workers | 100,000 requests/day, **10 ms CPU per request**, 5 cron triggers per account | Measured CPU at pilot size is about 2 ms per request (see `npm run bench`). Tava uses 2 crons. |
 | Hyperdrive | 100,000 queries/day, cached or not | A page load is ~5–10 queries and the crons use ~4,500/day, so roughly 10,000 page loads a day. |
 | Supabase | 500 MB database, 2 active projects, **paused after 1 week of inactivity** | The every-minute cron queries the database, so the project never goes idle. No automatic backups on Free. |
 | Resend | 100 emails/day, 3,000/month, sending only to your own address until a domain is verified | Notification emails are batched into one digest per person per minute. |
@@ -29,14 +29,14 @@ npm install
 npx wrangler login
 
 # Caching MUST be off: Hyperdrive caches reads for 60 s by default, which would show stale data right after a booking.
-npx wrangler hyperdrive create tidy-db --connection-string="postgresql://postgres:PASSWORD@db.REF.supabase.co:5432/postgres" --caching-disabled
+npx wrangler hyperdrive create tava-db --connection-string="postgresql://postgres:PASSWORD@db.REF.supabase.co:5432/postgres" --caching-disabled
 ```
 
 Put the printed id in `wrangler.jsonc` in place of `REPLACE_WITH_HYPERDRIVE_ID`, then:
 
 ```sh
 npx wrangler secret put RESEND_API_KEY      # from step 4; skip for now if you don't have it
-npm run deploy                              # builds and deploys; prints https://tidy-chef.<you>.workers.dev
+npm run deploy                              # builds and deploys; prints https://tava.<you>.workers.dev
 ```
 
 Set `APP_URL` (used in email links) and `EMAIL_FROM` under `vars` in `wrangler.jsonc`, then deploy again. Leave `DEMO` as `"false"` in production: demo mode lets anyone sign in as any account.
@@ -56,7 +56,7 @@ Then sign in on the site with that email. Chefs sign up themselves and you activ
 
 1. Create a Resend account and an API key; store it with `wrangler secret put RESEND_API_KEY`.
 2. Until you verify a domain, Resend only delivers to **your own** account address. That's enough to try sign-in yourself.
-3. To let anyone sign in, buy a domain (Cloudflare Registrar sells at cost, typically about $10/year for `.com`), add it in Resend → Domains, add the DNS records it shows, and set `EMAIL_FROM` to an address on it (for example `Tidy <hello@yourdomain.com>`).
+3. To let anyone sign in, buy a domain (Cloudflare Registrar sells at cost, typically about $10/year for `.com`), add it in Resend → Domains, add the DNS records it shows, and set `EMAIL_FROM` to an address on it (for example `Tava <hello@yourdomain.com>`).
 4. Optional: attach the same domain to the Worker (Workers → your worker → Settings → Domains & Routes), then set `APP_URL` to it.
 
 Without `RESEND_API_KEY`, emails are written to the Worker log instead of sent (`npx wrangler tail`).

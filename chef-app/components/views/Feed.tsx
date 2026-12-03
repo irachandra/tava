@@ -34,7 +34,7 @@ export function PublicChef({id}: {id: string}) {
   if (error) return <Empty title="Chef not found">{error}</Empty>;
   if (!c) return <Loading />;
   return <>
-    <Link prefetch={false} href="/feed" className="back"><ChevronLeft className="tc-icon-sm" aria-hidden="true" />Feed</Link>
+    <Link prefetch={false} href="/chefs" className="back"><ChevronLeft className="tc-icon-sm" aria-hidden="true" />All chefs</Link>
     <div className="cols">
       <Card><div className="row" style={{gap: 16}}><Avatar name={c.name} size={64} ring={false} />
         <div><h1 className="t-display">{c.name}</h1><p className="muted" style={{margin: 0}}>{money(c.hourly_rate)}/hr · {c.neighborhoods.map(hood).join(', ')}</p></div></div>
@@ -48,6 +48,7 @@ export function PublicChef({id}: {id: string}) {
         {c.diets.length > 0 && <><div className="field__label" style={{marginTop: 12}}>Diets</div><div className="row" style={{marginTop: 6}}>{c.diets.map((d: string) => <Allergen key={d} name={d} />)}</div></>}
         {c.allergy_safe.length > 0 && <><div className="field__label" style={{marginTop: 12}}>Trained for allergy-safe kitchens</div><div className="row" style={{marginTop: 6}}>{c.allergy_safe.map((d: string) => <Allergen key={d} name={d} state="safe" />)}</div></>}
         {boot.user?.role === 'household' && <div style={{marginTop: 20}}><LinkButton href="/match" kind="primary">See if we match</LinkButton></div>}
+        {!boot.user && <div className="row" style={{marginTop: 20}}><LinkButton href="/signin?new=1" kind="primary">Book a trial dinner</LinkButton><span className="muted" style={{fontSize: 14}}>Free account. You approve the menu first.</span></div>}
       </Card>
       <Card><h2 className="section-title">Dishes</h2><ul className="list list--flush">{c.dishes.map((d: any) => <li key={d.id}><strong>{d.name}</strong> {d.times_cooked > 0 && <span className="tc-badge"><Check className="tc-icon-sm" aria-hidden="true" />{d.times_cooked}×</span>}
         <div className="muted" style={{fontSize: 13}}>{d.cuisine}{d.allergens.length ? ` · contains ${d.allergens.join(', ')}` : ''}</div></li>)}</ul></Card>

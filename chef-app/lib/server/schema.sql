@@ -1,4 +1,4 @@
--- Tidy Chef schema, version 1 (Postgres 15+; Supabase or PGlite).
+-- Tava schema, version 1 (Postgres 15+; Supabase or PGlite).
 -- Times are ISO-8601 UTC text; dates are SF-local 'YYYY-MM-DD'; money is integer cents.
 -- slot_start = days since 2000-01-01 (local) * 1440 + start_min, so overlaps are plain integer ranges.
 

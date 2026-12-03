@@ -1,4 +1,4 @@
-# Tidy Chef
+# Tava
 
 Same chef every week, and a backup when they can't. A San Francisco pilot (Noe Valley, Glen Park, Bernal Heights) that matches households with vetted personal chefs and keeps a second, pre-briefed chef ready to cover.
 
@@ -33,6 +33,6 @@ tests/               node:test suites on real Postgres (PGlite) + e2e browser jo
 bench/               CPU-per-request benchmark
 ```
 
-Run and deploy: see [DEPLOY.md](DEPLOY.md). Design system: tokens and components come from the Tidy Chef design system (Fraunces + Figtree, tomato/fig/saffron/basil).
+Run and deploy: see [DEPLOY.md](DEPLOY.md). Design system: tokens and components come from the Tava design system (Fraunces + Figtree, tomato/fig/saffron/basil).
 
-"Tidy" is a working name. To rename: the logo files in `public/brand/`, page metadata in `app/layout.tsx`, the email copy in `lib/server/api.mjs`, and user-facing copy in `components/` (search for "Tidy").
+"Tava" is a working name. To rename: change `BRAND` in `lib/domain.mjs`, regenerate the logo files in `public/brand/` with `scripts/logo.py`, and update `name` and `EMAIL_FROM` in `wrangler.jsonc`.

@@ -1,4 +1,4 @@
-/* Tidy Chef components. Every value comes from tokens.css (custom properties named as in tokens.json). */
+/* Tava components. Every value comes from tokens.css (custom properties named as in tokens.json). */
 
 .tc-root { font-family: var(--font-sans); color: var(--ink); background: var(--surface-100); -webkit-font-smoothing: antialiased; }
 .tc-icon { width: 18px; height: 18px; flex: none; stroke-width: 1.75; }

@@ -43,7 +43,7 @@ export function TrustBadges({chef, stats}: {chef: any, stats?: any}) {
 }
 
 export function Stars({rating, n}: {rating: number | null, n?: number}) {
-  if (!rating) return <span className="muted">New</span>;
+  if (!rating) return <span className="badge-new">New</span>;
   return <span className="stars"><Star className="tc-icon-sm" aria-hidden="true" fill="currentColor" /> {rating.toFixed(1)}{n ? <span className="muted"> ({n})</span> : null}</span>;
 }
 

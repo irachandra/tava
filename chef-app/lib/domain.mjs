@@ -1,5 +1,15 @@
-// Shared domain rules for Tidy Chef. Used by the server (authoritative) and the browser (previews only).
+// Shared domain rules for the app. Used by the server (authoritative) and the browser (previews only).
 // All money is integer cents. All prices here are pilot hypotheses, not validated rates.
+
+// Brand. "Tava" is a working name: change it here (plus the logo files in public/brand/) to rename the app.
+export const BRAND = {
+  name: 'Tava',
+  tagline: 'same chef every week',
+  logo: '/brand/tava-logo.svg',
+  logoReversed: '/brand/tava-logo-reversed.svg',
+  mark: '/brand/tava-mark.svg',
+  appIcon: '/brand/tava-app-icon.svg',
+};
 
 export const ZONE = 'America/Los_Angeles';
 

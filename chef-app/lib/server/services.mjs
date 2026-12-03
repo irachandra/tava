@@ -1,11 +1,11 @@
-// Tidy Chef business logic. Every money figure is recomputed here; the browser only previews.
+// Business logic. Every money figure is recomputed here; the browser only previews.
 import {randomUUID, randomBytes, createHash} from 'node:crypto';
 import {j} from './db.mjs';
 import {
-  TIERS, GROCERY_MODES, NEIGHBORHOODS, PILOT_NEIGHBORHOODS, DIETS, ALLERGENS, CUISINES, CHECKLIST, ACTIVE_STATES,
+  BRAND, TIERS, GROCERY_MODES, NEIGHBORHOODS, PILOT_NEIGHBORHOODS, DIETS, ALLERGENS, CUISINES, CHECKLIST, ACTIVE_STATES,
   MENU_LOCK_HOURS, AppError, fail, clean, listOf, intIn, isoDate, minuteOfDay, quote, visitMinutes, cancellationCharge,
   allergenConflicts, dietGaps, eligibility, scoreChef, hoursUntil, localToday, addDays, weekday, nextWeekday, clock,
-  DAY_NAMES, money, groceryTrueUp, groceryCap, billableGroceries, localToUtc, bayesRating, slotStart,
+  DAY_NAMES, money, groceryTrueUp, groceryCap, billableGroceries, localToUtc, bayesRating, callOutRate, slotStart,
 } from '../domain.mjs';
 
 export const MIN_LEAD_HOURS = 24;      // bookings must start at least this far ahead
@@ -96,7 +96,7 @@ export async function markNotificationsRead(db, user, now = Date.now()) {
   return {ok: true};
 }
 async function event(db, visitId, user, kind, message, now) {
-  await db.run('INSERT INTO events(id,visit_id,actor_id,actor_name,kind,message,created_at) VALUES(?,?,?,?,?,?,?)', id(), visitId, user?.id || 'system', user?.name || 'Tidy Chef', kind, clean(message, 400), stampOf(now));
+  await db.run('INSERT INTO events(id,visit_id,actor_id,actor_name,kind,message,created_at) VALUES(?,?,?,?,?,?,?)', id(), visitId, user?.id || 'system', user?.name || BRAND.name, kind, clean(message, 400), stampOf(now));
 }
 
 // ---------- Households ----------
@@ -208,6 +208,24 @@ export async function publicChef(db, chefId) {
     tiers: c.tiers, diets: c.diets, allergy_safe: c.allergy_safe, hourly_rate: c.hourly_rate,
     dishes: await dishesOf(db, c.id), stats: await chefStats(db, c.id),
     posts: await db.all('SELECT * FROM posts WHERE chef_id=? ORDER BY created_at DESC LIMIT 12', c.id)};
+}
+// Public browsing for visitors without an account: active chefs who serve a neighborhood and offer a service,
+// best-reviewed and most reliable first. No household data is involved, so no fit score here.
+export async function browseChefs(db, input = {}) {
+  const area = NEIGHBORHOODS[input.neighborhood] ? input.neighborhood : '';
+  const tier = TIERS[input.service] ? input.service : '';
+  const limit = Math.min(24, Math.max(1, Number(input.limit) || 12));
+  const rows = await db.all(`SELECT c.*, s.completed, s.call_outs, s.gaps, s.rating_sum, s.rating_n, s.repeat_households
+    FROM chefs c LEFT JOIN chef_stats s ON s.chef_id=c.id WHERE c.status='active'`);
+  const matched = rows.filter(c => (!area || c.neighborhoods.includes(area)) && (!tier || c.tiers.includes(tier)));
+  const list = matched.map(c => ({c, rank: bayesRating(c) - 2 * callOutRate(c) + Math.min(c.completed || 0, 40) / 400}))
+    .sort((a, b) => b.rank - a.rank || a.c.name.localeCompare(b.c.name)).slice(0, limit).map(x => x.c);
+  const dishes = list.length ? await db.all(`SELECT chef_id, name FROM dishes WHERE active=1 AND chef_id IN (${list.map(() => '?').join(',')})
+    ORDER BY times_cooked DESC, name`, ...list.map(c => c.id)) : [];
+  return {total: matched.length,
+    chefs: list.map(c => ({id: c.id, name: c.name, bio: c.bio, home_neighborhood: c.home_neighborhood, neighborhoods: c.neighborhoods,
+      tiers: c.tiers, diets: c.diets, allergy_safe: c.allergy_safe, hourly_rate: c.hourly_rate, food_handler: !!c.food_handler,
+      dishes: dishes.filter(d => d.chef_id === c.id).slice(0, 3).map(d => d.name), stats: publicStats(c)}))};
 }
 export async function myChef(db, user) {
   requireRole(user, 'chef');
@@ -1391,7 +1409,7 @@ export async function emailDigests(db, send, now = Date.now(), appUrl = '') {
   let sent = 0;
   for (const items of byUser.values()) {
     const subject = items.length === 1 ? items[0].title : `${items[0].title} (+${items.length - 1} more)`;
-    const text = items.map(i => `• ${i.title}\n  ${i.body}`).join('\n\n') + (appUrl ? `\n\nOpen Tidy: ${appUrl}` : '');
+    const text = items.map(i => `• ${i.title}\n  ${i.body}`).join('\n\n') + (appUrl ? `\n\nOpen ${BRAND.name}: ${appUrl}` : '');
     try { await send(items[0].email, subject, text); } catch { continue; }
     await db.run(`UPDATE notifications SET emailed_at=? WHERE id IN (SELECT jsonb_array_elements_text(?::jsonb))`, stampOf(now), j(items.map(i => i.id)));
     sent++;
