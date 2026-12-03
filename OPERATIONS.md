@@ -1,10 +1,22 @@
-# Tidy pilot operations and recovery
+# Tidy household operations pilot and recovery
 
 Updated October 21, 2026. Read alongside [the product roadmap](PRODUCT.md) and [the technical README](README.md). This is a working runbook for a small invited pilot, with separate customer and provider accounts. It does not certify real-world dispatch, paid bookings, or production disaster recovery.
 
+## Household operations pivot
+
+The operator workspace is now the primary entry point. Existing customer self-booking remains secondary. Apply pending migration `0005_household_operations.sql` before running this revision: it adds private service requests, helper service capabilities and database assignment/capability guards. Back up first; never replay applied migrations. Hosted migration/publication is separate from local checks.
+
+For managed requests, the operator records an existing household's contact, scope, time budget and ordered tasks, reviews eligible helpers on every date, confirms household agreement outside the app and records that approval before reserving. This confirmation is an operator attestation, not a sent notification or household signature. Managed contacts have no account; matching an email does not grant booking/photo access or opt the contact into delivery. Use an agreed external channel during any staffed experiment and keep the visit record accurate.
+
+Declared capabilities are not verified skills or background checks. Review travel, household suitability, supplies, service-specific instructions and appropriate screening before real visits. Meal preparation needs its own capability and agreed menu/ingredient/dietary arrangements; a household-reset capability is insufficient. Legacy helpers migrate with cleaning capabilities only. Demo helpers are fictional and explicitly enabled for all services.
+
+Managed reservations use the operator's rate times reserved hours, with no marketplace fee. No payment is collected. A scheduled request records conversion into visits; manage cancellations and rescheduling on those visits. Four-visit plans expire and one capacity block accepts one visit. Completion requires every checklist item; resolve unfinished work rather than marking it falsely complete. The partial-completion workflow is not implemented.
+
+No AI, voice/SMS outreach, live dispatch, worker logins or multi-manager access is activated by this pivot. Continue to operate the request review and follow-up explicitly. The isolated rehearsal now also checks managed-request ownership, approval, capabilities, all-date capacity, idempotency and managed-contact isolation.
+
 ## Responsibilities before accepting real visits
 
-Name a pilot operator and a backup contact. Record their availability, the way participants can reach them when the website is unavailable, and the response time promised to participants. Each provider owner manages their own cleaning team and issues. Employee records are not separate employee accounts. A visible issue owner is responsible for follow-up; a software status does not assign a real person to a shift.
+Name a pilot operator and a backup contact. Record their availability, the way participants can reach them when the website is unavailable, and the response time promised to participants. Each provider owner manages their household-service team and issues. Helper records are not separate worker accounts. A visible issue owner is responsible for follow-up; a software status does not assign a real person to a shift.
 
 Before each service day, the operator checks upcoming bookings, arrival windows, provider confirmation, unresolved coverage and service issues, and notification failures. A date-based schedule warning is a request to verify a visit; it is not proof that a cleaner missed it. Do not mark a real clean completed solely to clear a warning.
 

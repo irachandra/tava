@@ -51,11 +51,14 @@ export function customerActions(status) {
 }
 
 export function operatorNextAction(status) {
- return {confirmed:{status:'en_route',label:'Mark on the way'},en_route:{status:'in_progress',label:'Start cleaning'},in_progress:{status:'completed',label:'Finish & send report'}}[status]||null;
+ return {confirmed:{status:'en_route',label:'Mark on the way'},en_route:{status:'in_progress',label:'Start visit'},in_progress:{status:'completed',label:'Finish & save report'}}[status]||null;
 }
 
 export const SERVICE_SCOPE={
  standard:{included:['Kitchen surfaces and appliance exteriors','Bathrooms, dusting, vacuuming and mopping','Final walkthrough'],excluded:['Inside appliances unless added','Laundry and guest supplies unless added','Hazardous waste, mold, exterior windows or repairs']},
  deep:{included:['Standard cleaning tasks','Cabinet fronts, fixtures, edges and baseboards','Detailed dusting and buildup removal'],excluded:['Inside appliances unless added','Moving heavy furniture or restoration work','Hazardous waste, mold, exterior windows or repairs']},
- turnover:{included:['Kitchen, bathrooms, floors and surfaces','Check beds, supplies and visible maintenance issues','Guest-ready walkthrough'],excluded:['Linen washing and supply restocking unless added','Cost of replacement guest supplies','Repairs, hazardous waste or damage remediation']}
+ turnover:{included:['Kitchen, bathrooms, floors and surfaces','Check beds, supplies and visible maintenance issues','Guest-ready walkthrough'],excluded:['Linen washing and supply restocking unless added','Cost of replacement guest supplies','Repairs, hazardous waste or damage remediation']},
+ meal_prep:{included:['Agreed dishes prepared in the household kitchen','Agreed food storage, labeling and kitchen cleanup','Work limited to reserved time and approved instructions'],excluded:['Groceries and shopping unless separately arranged','Medical dietary advice or unapproved ingredient substitutions','Off-site food production or delivery']},
+ laundry:{included:['Agreed washing, drying, folding and linen tasks','Follow care labels and household instructions','Record unfinished work when reserved time ends'],excluded:['Dry cleaning, repairs or stain-removal guarantees','Unapproved delicate or special-care items','Unlimited loads within a fixed time block']},
+ household:{included:['An agreed priority list of everyday household tasks','Tidying, dishes, linen changes and light household upkeep','Completion report including unfinished tasks'],excluded:['Childcare, personal or medical care','Repairs, hazardous cleaning or heavy lifting','Cooking unless separately assigned to an approved meal-prep helper']}
 };

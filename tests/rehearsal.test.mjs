@@ -40,6 +40,12 @@ if(process.env.TIDY_REHEARSAL_RECOVERY==='1'){
   const photo=await fetch(base+fixture.photoUrl,{headers:{Cookie:users.customer}});assert.equal(photo.status,200);assert.deepEqual(Buffer.from(await photo.arrayBuffer()),readFileSync(new URL('../public/icon-192.png',import.meta.url)));
   assert.equal((await fetch(base+fixture.photoUrl,{headers:{Cookie:users.stranger}})).status,403);
   assert.ok((await api('provider','bootstrap')).body.jobs.some(b=>b.id===fixture.bookingId));
+  if(fixture.managedBookingId){
+   const managed=(await api('provider','bookings/'+fixture.managedBookingId)).body.booking;
+   assert.equal(managed.snapshot.source,'operator');assert.equal(managed.checklist[0].label,'Prepare revised dishes');
+   assert.equal((await api('customer','bookings/'+fixture.managedBookingId)).status,403);
+   const request=(await api('provider','bootstrap')).body.requests.find(r=>r.id===fixture.managedRequestId);assert.equal(request.status,'scheduled');assert.equal(request.booking_id,fixture.managedBookingId);
+  }
  });
 }else{
 before(async()=>{
@@ -168,5 +174,63 @@ test('request limits and byte validation reject abuse without exposing another a
  assert.ok(statuses.includes(400));assert.ok(statuses.includes(429));assert.ok(Number(limited.headers.get('retry-after'))>0);assert.doesNotMatch(JSON.stringify(limited.body),/customer@|Private access|Fictional Rehearsal Lane/);
  assert.equal((await api('customer','bookings','POST',{})).status,400,'One account reaching its booking limit must not block another account.');
  const operations=await api('provider','operations');assert.equal(operations.status,200);assert.equal(operations.body.database,'available');assert.equal(operations.body.photos,'available');assert.ok(operations.body.recentErrors.every(error=>!Object.hasOwn(error,'user_id')));
+});
+
+test('household operations use private requests, qualified capacity and explicit approval without publishing a marketplace listing',async()=>{
+ const profile={name:company.name,description:company.description,rate:48,services:['standard','deep','turnover','meal_prep','laundry','household'],published:false};
+ assert.equal((await api('provider','profile','PATCH',profile)).status,200);
+ assert.equal((await api('provider','team','POST',{name:'Fixture Cook',role:'Meal prep',services:['meal_prep']})).status,201);
+ assert.equal((await api('provider','team','POST',{name:'Fixture Laundry',role:'Laundry',services:['laundry']})).status,201);
+ const helpers=(await api('provider','bootstrap')).body.team,cook=helpers.find(t=>t.name==='Fixture Cook'),laundry=helpers.find(t=>t.name==='Fixture Laundry');
+ for(const helper of [cook,laundry])for(const offset of [50,57,64,71])assert.equal((await api('provider','slots','POST',{teamId:helper.id,date:days(offset),start:'11:00',end:'18:00'})).status,201);
+ const scope={name:'Fictional Managed Household',email:'customer@rehearsal.invalid',address:'456 Fictional Household Lane',service:'meal_prep',durationMinutes:180,date:days(50),frequency:'weekly',tasks:['Prepare agreed dishes','Label and store meals','Clean kitchen'],notes:'Fictional menu and ingredients; operator has reviewed suitability.'};
+ assert.equal((await api('customer','requests','POST',scope)).status,404);
+ assert.equal((await api('provider','requests','POST',{...scope,tasks:[]})).status,400);
+ const created=await api('provider','requests','POST',scope);assert.equal(created.status,201,JSON.stringify(created.body));const requestId=created.body.id;
+ assert.equal((await api('stranger','workspace','POST',{name:'Other Operator',description:'Fictional separate workspace',type:'company',market:'nova',rate:48})).status,201);
+ assert.equal((await api('stranger','requests/'+requestId+'/options')).status,404);
+ assert.equal((await api('stranger','requests/'+requestId,'PATCH',{...scope,version:0})).status,404);
+ assert.equal((await api('stranger','requests/'+requestId+'/close','POST',{version:0})).status,404);
+ assert.equal((await api('stranger','bootstrap')).body.requests.length,0);
+ let options=await api('provider','requests/'+requestId+'/options');assert.equal(options.status,200,JSON.stringify(options.body));assert.equal(options.body.options.length,1);assert.equal(options.body.options[0].teamName,'Fixture Cook');assert.equal(options.body.options[0].plan.length,4);assert.equal(options.body.quote.total,14400);assert.equal(options.body.quote.fee,0);
+ const assignment={version:0,slotId:options.body.options[0].id,quotedTotal:14400,customerApproved:true};
+ assert.equal((await api('provider','requests/'+requestId+'/schedule','POST',{...assignment,customerApproved:false})).status,400);
+ assert.equal((await api('provider','requests/'+requestId+'/schedule','POST',{...assignment,version:99})).status,409);
+ assert.equal((await api('provider','requests/'+requestId+'/schedule','POST',{...assignment,quotedTotal:1})).status,409);
+ const updated={...scope,tasks:['Prepare revised dishes','Label and store meals'],version:0};assert.equal((await api('provider','requests/'+requestId,'PATCH',updated)).status,200);
+ assert.equal((await api('provider','requests/'+requestId,'PATCH',updated)).status,409);
+ options=await api('provider','requests/'+requestId+'/options');assignment.version=options.body.request.version;
+ // Removing later capacity makes the entire repeat plan unavailable.
+ const capacity=(await api('provider','bootstrap')).body.capacity,later=capacity.find(s=>s.team_id===cook.id&&s.date===days(64));
+ assert.equal((await api('provider','slots/'+later.id,'DELETE')).status,200);
+ assert.equal((await api('provider','requests/'+requestId+'/options')).body.options.length,0);
+ assert.equal((await api('provider','requests/'+requestId+'/schedule','POST',assignment)).status,409);
+ assert.equal((await api('provider','bootstrap')).body.jobs.filter(b=>b.snapshot.requestId===requestId).length,0);
+ assert.equal((await api('provider','slots','POST',{teamId:cook.id,date:days(64),start:'11:00',end:'18:00'})).status,201);
+ const scheduled=await api('provider','requests/'+requestId+'/schedule','POST',assignment);assert.equal(scheduled.status,201,JSON.stringify(scheduled.body));assert.equal(scheduled.body.count,4);
+ const replay=await api('provider','requests/'+requestId+'/schedule','POST',assignment);assert.equal(replay.status,200);assert.equal(replay.body.id,scheduled.body.id);
+ assert.equal((await api('customer','bookings/'+scheduled.body.id)).status,403,'Matching contact email must not grant account access.');
+ assert.equal((await api('stranger','bookings/'+scheduled.body.id)).status,403);
+ assert.equal((await api('provider','requests/'+requestId+'/close','POST',{version:1})).status,409);
+ const detail=(await api('provider','bookings/'+scheduled.body.id)).body;assert.equal(detail.booking.snapshot.source,'operator');assert.equal(detail.booking.fee,0);assert.equal(detail.booking.checklist[0].label,'Prepare revised dishes');assert.ok(detail.booking.snapshot.customerApprovalRecordedAt);
+ assert.equal((await api('provider','team/'+cook.id,'PATCH',{services:['laundry']})).status,409);
+ assert.equal((await api('provider','bookings/'+scheduled.body.id+'/callout','POST',{reason:'Fictional cook absence'})).status,200);
+ assert.equal((await api('provider','bookings/'+scheduled.body.id)).body.candidates.length,0,'Laundry-only helpers cannot replace a cook.');
+ const laundrySlot=capacity.find(s=>s.team_id===laundry.id&&s.date===days(50));
+ assert.equal((await api('provider','bookings/'+scheduled.body.id+'/assign','POST',{slotId:laundrySlot.id})).status,409);
+ assert.equal((await api('provider','team/'+laundry.id,'PATCH',{services:['laundry','meal_prep']})).status,200);
+ assert.equal((await api('provider','bookings/'+scheduled.body.id+'/assign','POST',{slotId:laundrySlot.id})).status,200);
+ const closeable=await api('provider','requests','POST',{...scope,frequency:'once'});assert.equal((await api('provider','requests/'+closeable.body.id+'/close','POST',{version:0})).status,200);
+ assert.equal((await api('provider','requests/'+closeable.body.id+'/schedule','POST',assignment)).status,409);
+ assert.ok(!(await api('customer','notifications')).body.items.some(n=>n.booking_id===scheduled.body.id));
+ writeFileSync(recoveryFile,JSON.stringify({...JSON.parse(readFileSync(recoveryFile,'utf8')),managedBookingId:scheduled.body.id,managedRequestId:requestId}));
+ // Two open requests competing for one helper must leave the loser open with
+ // no partial reservation or foreign-key link after the atomic batch fails.
+ assert.equal((await api('provider','slots','POST',{teamId:cook.id,date:days(51),start:'11:00',end:'18:00'})).status,201);
+ const competitors=await Promise.all([0,1].map(()=>api('provider','requests','POST',{...scope,date:days(51),frequency:'once'})));
+ const option=(await api('provider','requests/'+competitors[0].body.id+'/options')).body;
+ const race=await Promise.all(competitors.map(r=>api('provider','requests/'+r.body.id+'/schedule','POST',{version:0,slotId:option.options[0].id,quotedTotal:option.quote.total,customerApproved:true})));
+ assert.deepEqual(race.map(r=>r.status).sort(),[201,409]);
+ const losingId=competitors[race.findIndex(r=>r.status===409)].body.id,loser=(await api('provider','bootstrap')).body.requests.find(r=>r.id===losingId);assert.equal(loser.status,'open');assert.equal(loser.booking_id,null);
 });
 }

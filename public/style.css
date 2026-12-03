@@ -320,4 +320,16 @@ footer {display:flex;align-items:center;flex-wrap:wrap;gap:22px;border-top:1px s
 .notification-count[hidden],#notifications-action[hidden] {display:none}
 .health-grid {display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:24px 0}
 .health-grid dd {margin:0;text-align:right}
+.coordinator-banner {display:flex;gap:20px;align-items:center;justify-content:space-between;padding:22px 24px;margin-bottom:24px;background:#edf3e9;border:1px solid #d7e3d3;border-radius:12px}
+.coordinator-banner p {margin:6px 0 0;font-size:14px;line-height:1.6}
+.coordinator-banner button {flex-shrink:0}
+.request-list {display:grid;gap:16px;margin-top:20px}
+.request-card {display:flex;align-items:flex-start;justify-content:space-between;gap:24px;border:1px solid var(--line);border-radius:12px;padding:22px;overflow-wrap:anywhere}
+.request-card h3 {margin:9px 0;font-size:21px}
+.request-card ol {padding-left:22px;line-height:1.8;margin:12px 0 0}
+.request-actions {display:flex;flex-direction:column;gap:10px;flex-shrink:0}
+.request-history {margin-top:26px}
+.request-history summary {cursor:pointer;font-weight:600}
+.workspace-tabs {overflow-x:auto}
+@media(max-width:760px){.coordinator-banner,.request-card {flex-direction:column;padding:18px}.request-actions {width:100%;align-items:flex-start}.header nav {gap:14px;overflow-x:auto}.workspace-tabs {gap:18px}.workspace-tabs [role=tab] {white-space:nowrap}}
 @media(max-width:600px) {#notifications-action {font-size:12px;min-height:44px}.notification-item {padding:16px}.notification-item .visit-actions {flex-wrap:wrap}.header-right {flex-wrap:wrap;justify-content:flex-end}.header-right #notifications-action {order:2}}

@@ -1,5 +1,5 @@
 {
-  "name": "tidy-cleaning-marketplace",
+  "name": "tidy-household-operations",
   "version": "0.1.0",
   "private": true,
   "engines": {
@@ -7,7 +7,7 @@
   },
   "scripts": {
     "check": "node scripts/check-app.mjs",
-    "test": "node --test tests/booking.test.mjs tests/flow.test.mjs tests/http.test.mjs tests/notifications.test.mjs tests/support.test.mjs tests/jobs.test.mjs",
+    "test": "node --test tests/booking.test.mjs tests/flow.test.mjs tests/http.test.mjs tests/notifications.test.mjs tests/support.test.mjs tests/jobs.test.mjs tests/household.test.mjs",
     "test:rehearsal": "node scripts/run-rehearsal.mjs",
     "test:api": "node --test tests/api.test.mjs",
     "install:ci": "node scripts/install-ci.mjs",

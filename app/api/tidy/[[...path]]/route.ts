@@ -4,6 +4,7 @@ import {body,json} from '../../../../lib/tidy/store';
 import {bootstrap,catalog,search} from '../../../../lib/tidy/catalog';
 import {bookingRoute} from '../../../../lib/tidy/bookings';
 import {workspaceRoute} from '../../../../lib/tidy/workspace';
+import {requestRoute} from '../../../../lib/tidy/requests';
 import {propertyRoute} from '../../../../lib/tidy/properties';
 import {visitRoute} from '../../../../lib/tidy/visits';
 import {notificationRoute,syncNotificationAccount} from '../../../../lib/tidy/notifications';
@@ -27,7 +28,7 @@ async function handle(req:Request,user:User|null){
  const bookingResponse=await bookingRoute(req,parts,user);if(bookingResponse)return bookingResponse;
  if(!user)return json({error:'Sign in to save properties, book, or manage visits.',signIn:'/signin-with-chatgpt?return_to=%2Findex.html'},401);
  if(path==='bootstrap'&&req.method==='GET'){await syncNotificationAccount(user);return json(await bootstrap(user));}
- const response=await notificationRoute(req,parts,user)||await supportRoute(req,parts,user)||await operationsRoute(req,parts,user)||await propertyRoute(req,parts,user)||await workspaceRoute(req,parts,user)||await visitRoute(req,parts,user);
+ const response=await requestRoute(req,parts,user)||await notificationRoute(req,parts,user)||await supportRoute(req,parts,user)||await operationsRoute(req,parts,user)||await propertyRoute(req,parts,user)||await workspaceRoute(req,parts,user)||await visitRoute(req,parts,user);
  if(response)return response;
  fail('Not found.',404);
 }
@@ -40,7 +41,8 @@ async function route(req:Request){
   else if(error instanceof Error&&'status' in error&&error.status===429)response=json({error:error.message,requestId},429);
   else{
   const message=error instanceof Error?error.message:'';
-  if(/bookings.slot_id|slot_unavailable|slot_overlap|invalid_slot/i.test(message))response=json({error:'That time was just booked or overlaps another visit. Review availability and try again.',code:'availability_conflict',requestId},409);
+  if(/skill_unavailable/i.test(message))response=json({error:'This helper no longer has the required service capability. Review assignments before continuing.',code:'skill_conflict',requestId},409);
+  else if(/bookings.slot_id|slot_unavailable|slot_overlap|invalid_slot/i.test(message))response=json({error:'That time was just booked or overlaps another visit. Review availability and try again.',code:'availability_conflict',requestId},409);
   else if(/UNIQUE/i.test(message))response=json({error:'This record already exists or changed. Refresh and try again.',requestId},409);
   else if(/ZIP|pilot covers/.test(message))response=json({error:message,requestId},400);
   else response=json({error:'Your change could not be confirmed. Refresh and check the visit before trying again.',requestId},500);

@@ -8,10 +8,11 @@ import {renderProperties,propertyAction,submitProperty,applyProperty} from './pr
 import {notificationAction,submitNotificationSettings,refreshNotificationCount} from './notifications-ui.mjs';
 import {supportAction,submitSupport} from './support-ui.mjs';
 import {operationsAction} from './operations-ui.mjs';
+import {requestAction,submitRequest} from './requests-ui.mjs';
 
 async function load(){
  try{state.data=await api('bootstrap');}
- catch(error){if(error.status!==401)throw error;state.data={...await api('catalog'),user:null,workspace:null,bookings:[],jobs:[],team:[],capacity:[],incidents:[],properties:[],saved:[]};}
+ catch(error){if(error.status!==401)throw error;state.data={...await api('catalog'),user:null,workspace:null,bookings:[],jobs:[],team:[],capacity:[],incidents:[],properties:[],saved:[],requests:[]};}
  if(state.data.user)await refreshNotificationCount().catch(()=>{});
 }
 function header(){
@@ -19,7 +20,7 @@ function header(){
  document.querySelectorAll('[data-view]').forEach(b=>{if(b.closest('.header')){b.classList.toggle('active',b.dataset.view===state.view);if(b.dataset.view===state.view)b.setAttribute('aria-current','page');else b.removeAttribute('aria-current');}});
  $('#booking-count').textContent=state.data.bookings.filter(b=>!['completed','cancelled'].includes(b.status)).length;
  $('#account-action').innerHTML=state.data.user?`<span class="account-initial" aria-hidden="true">${esc(state.data.user.name.slice(0,1).toUpperCase())}</span><button class="text-button" data-action="account">Account</button>`:signIn('Sign in');
- $('#role-label').textContent=customer?'Customer':'Provider';
+ $('#role-label').textContent=customer?'Client portal':'Operations';
  $('#notifications-action').hidden=!state.data.user;
 }
 function render(){
@@ -36,7 +37,7 @@ state.render=render;state.navigate=navigate;state.book=startBooking;
 state.reload=async()=>{await load();state.results=null;render();if(state.view==='browse')await runSearch();};
 
 function help(kind='general'){
- openDialog(kind==='operations'?'Keep every clean on track.':'A little guide to the pilot.',kind==='operations'?`<p><strong>Coverage:</strong> report a call-out from the visit, then choose an eligible replacement. Without a replacement, arrange a new time or cancel the visit.</p><p><strong>Service issues:</strong> open the issue, review the customer’s description, and add a resolution visible in visit activity.</p><p>Arrival warnings compare scheduled times with recorded status. They are prompts to review, not proof a cleaner is absent. No automatic outreach, travel routing, or AI is active.</p>`:`<p><strong>Find a clean:</strong> enter a supported ZIP, service, property size, and date. Prices include the Tidy fee; add-ons change both price and estimated duration.</p><p><strong>Booking:</strong> reserve one visit or four weekly/biweekly visits. All four dates are checked before confirmation. Companies assign their cleaners; independent bookings are with the selected cleaner.</p><p><strong>Manage:</strong> open My bookings to see assignment, updates, and a completion report. Reschedule or cancel a single visit before cleaning starts. Use Get help in a visit to record an issue for the provider.</p><p><strong>Private pilot:</strong> fictional details only. There are no real payments, dispatch, external notifications, provider verification, service guarantees, or live support desk.</p>`,button('Got it','close','primary'),{kind:'help'});
+ openDialog(kind==='operations'?'Coordinate household visits.':'Household operations pilot.',kind==='operations'?`<p><strong>Requests:</strong> record an existing household’s tasks, review helper options and record household approval before reserving capacity. Contacts are not customer accounts. No customer invitation is sent.</p><p><strong>Coverage:</strong> report a call-out from the visit, then choose an eligible replacement. Without a replacement, arrange a new time or cancel the visit.</p><p><strong>Service issues:</strong> open the issue, review the customer’s description, and add a resolution visible in visit activity.</p><p>Arrival warnings compare scheduled times with recorded status. They are prompts to review, not proof a cleaner is absent. No automatic outreach, travel routing, or AI is active.</p>`:`<p><strong>Client portal:</strong> enter a supported ZIP, service, property size, and date. Prices include the Tidy fee; add-ons change both price and estimated duration.</p><p><strong>Booking:</strong> reserve one visit or four weekly/biweekly visits. All four dates are checked before confirmation. Companies assign their cleaners; independent bookings are with the selected cleaner.</p><p><strong>Manage:</strong> open My bookings to see assignment, updates, and a completion report. Reschedule or cancel a single visit before cleaning starts. Use Get help in a visit to record an issue for the provider.</p><p><strong>Private pilot:</strong> fictional details only. There are no real payments, dispatch, external notifications, provider verification, service guarantees, or live support desk.</p>`,button('Got it','close','primary'),{kind:'help'});
 }
 async function action(b){
  if(b.dataset.view){await navigate(b.dataset.view);return;}
@@ -44,6 +45,7 @@ async function action(b){
  if(b.dataset.action==='help-overview'){help();return;}
  if(b.dataset.action==='help-operations'){help('operations');return;}
  if(b.dataset.action==='account'){openDialog('Your Tidy account.',`<p>${esc(state.data.user.email)}</p><p>Customer records belong to your account. Provider access is checked on the server. Cleaner records are not separate logins in this pilot.</p>`,`<a class="outline-button" target="_top" href="/signout-with-chatgpt?return_to=%2F">Sign out</a>`+button('Close','close','primary'),{kind:'account'});return;}
+ if(await requestAction(b))return;
  if(await bookingAction(b))return;
  if(await catalogAction(b))return;
  if(await notificationAction(b))return;
@@ -57,7 +59,7 @@ async function action(b){
 document.addEventListener('click',async event=>{
  const link=event.target.closest('[data-book-signin]');if(link){try{sessionStorage.setItem('tidy-book-provider',link.dataset.bookSignin);}catch{}return;}
  const b=event.target.closest('button');if(!b||(b.type==='submit'&&b.form)||state.busy)return;
- const lock=!!(b.dataset.nextStatus||b.dataset.assignSlot||b.dataset.confirmPropertyRemove||b.dataset.removeRecord||b.dataset.supportCommand||b.dataset.notificationRetry||['confirm-cancel','demo','notifications-process','notifications-read-all'].includes(b.dataset.action)||(b.dataset.action==='booking-next'&&state.draft?.step===3));
+ const lock=!!(b.dataset.confirmCloseRequest||b.dataset.nextStatus||b.dataset.assignSlot||b.dataset.confirmPropertyRemove||b.dataset.removeRecord||b.dataset.supportCommand||b.dataset.notificationRetry||['confirm-cancel','demo','notifications-process','notifications-read-all'].includes(b.dataset.action)||(b.dataset.action==='booking-next'&&state.draft?.step===3));
  if(lock)state.busy=true;b.disabled=true;
  try{await action(b);}catch(error){toast(error.message,'error');}
  finally{if(lock)state.busy=false;if(b.isConnected)b.disabled=false;}
@@ -69,8 +71,9 @@ document.addEventListener('submit',async event=>{
   const action=form.dataset.submit;
   if(action==='search')await runSearch(true);
   else if(form.id==='booking-form')await nextBooking();
+  else if(['save-request','approve-request'].includes(action))await submitRequest(form,action);
   else if(action==='save-property')await submitProperty(form);
-  else if(['create-workspace','save-profile','save-team','save-capacity'].includes(action))await submitWorkspace(form,action);
+  else if(['create-workspace','save-profile','save-team','save-capacity','save-skills'].includes(action))await submitWorkspace(form,action);
   else if(['support-update','support-review'].includes(action))await submitSupport(form,action);
   else if(action==='notification-settings')await submitNotificationSettings(form);
   else if(['save-callout','save-help','resolve-issue','save-reschedule'].includes(action))await submitVisit(form,action);

@@ -1,7 +1,8 @@
 import {MARKETS,SERVICE_NAMES,fail,text,number,minutes,today,validDate} from '../domain.mjs';
 import {addDays} from '../../public/rules.mjs';
 import {profile} from './catalog';
-import {activeStates,body,company,first,id,json,ownCompany,sql,stamp,stmt,type User} from './store';
+import {serviceSkills} from '../../public/household.mjs';
+import {all,activeStates,body,company,first,id,json,ownCompany,sql,stamp,stmt,type User} from './store';
 
 export async function workspaceRoute(req:Request,parts:string[],user:User){
  const [path,recordId]=parts;
@@ -13,7 +14,7 @@ export async function workspaceRoute(req:Request,parts:string[],user:User){
   if(!['company','independent'].includes(c.kind))fail('Choose a provider type.');
   const commands=[stmt('INSERT INTO companies(id,owner_id,name,market,kind,rate,description,services,published,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)',c.id,user.userId,c.name,market,c.kind,c.rate,c.description,JSON.stringify(Object.keys(SERVICE_NAMES)),demo?1:0,stamp())];
   if(!demo&&c.kind==='independent')commands.push(stmt('INSERT INTO team(id,company_id,name,role,active) VALUES(?,?,?,?,1)',id(),c.id,c.name,'Independent cleaner'));
-  if(demo){for(const name of ['Maya Chen','Daniel Rivera','Emma Wilson']){const member=id();commands.push(stmt('INSERT INTO team(id,company_id,name,role,active) VALUES(?,?,?,?,1)',member,c.id,name,'Cleaning specialist'));for(let n=1;n<=56;n++)commands.push(stmt('INSERT INTO slots(id,company_id,team_id,date,start,end,active) VALUES(?,?,?,?,?,?,1)',id(),c.id,member,addDays(today(market),n),660,1080));}}
+  if(demo){for(const name of ['Maya Chen','Daniel Rivera','Emma Wilson']){const member=id();commands.push(stmt('INSERT INTO team(id,company_id,name,role,active) VALUES(?,?,?,?,1)',member,c.id,name,'Household helper'));commands.push(stmt('UPDATE team SET services=? WHERE id=?',JSON.stringify(Object.keys(SERVICE_NAMES)),member));for(let n=1;n<=56;n++)commands.push(stmt('INSERT INTO slots(id,company_id,team_id,date,start,end,active) VALUES(?,?,?,?,?,?,1)',id(),c.id,member,addDays(today(market),n),660,1080));}}
   try{await sql().batch(commands);}catch(error){const raced=await first('SELECT * FROM companies WHERE owner_id=?',user.userId);if(raced)return json({company:profile(raced)});throw error;}
   return json({company:profile(await company(c.id))},201);
  }
@@ -27,7 +28,15 @@ export async function workspaceRoute(req:Request,parts:string[],user:User){
   const c=await ownCompany(user),d=await body(req);
   if((await first('SELECT count(*) AS n FROM team WHERE company_id=? AND active=1',c.id))!.n>=30)fail('This pilot supports up to 30 team members.');
   if(c.kind==='independent'&&await first('SELECT id FROM team WHERE company_id=? AND active=1 LIMIT 1',c.id))fail('Independent profiles have one cleaner record.');
-  await stmt('INSERT INTO team(id,company_id,name,role,active) VALUES(?,?,?,?,1)',id(),c.id,text(d.name,'name',70),text(d.role,'role',70)).run();return json({ok:true},201);
+  const services=serviceSkills(d.services??['standard','deep','turnover']);
+  await stmt('INSERT INTO team(id,company_id,name,role,active,services) VALUES(?,?,?,?,1,?)',id(),c.id,text(d.name,'name',70),text(d.role,'role',70),JSON.stringify(services)).run();return json({ok:true},201);
+ }
+ if(path==='team'&&recordId&&req.method==='PATCH'){
+  const c=await ownCompany(user),d=await body(req),services=serviceSkills(d.services);
+  const member=await first('SELECT id FROM team WHERE id=? AND company_id=? AND active=1',recordId,c.id);if(!member)fail('Helper not found.',404);
+  const jobs=await all(`SELECT b.snapshot FROM bookings b JOIN slots s ON s.id=b.slot_id WHERE s.team_id=? AND b.status IN ${activeStates}`,recordId);
+  if(jobs.some(b=>!services.includes(JSON.parse(b.snapshot).service)))fail('Reassign active visits before removing a required capability.',409);
+  await stmt('UPDATE team SET services=? WHERE id=? AND company_id=?',JSON.stringify(services),recordId,c.id).run();return json({ok:true});
  }
  if(path==='team'&&recordId&&req.method==='DELETE'){
   const c=await ownCompany(user),t=await first('SELECT * FROM team WHERE id=? AND company_id=?',recordId,c.id);if(!t)fail('Team member not found.',404);
