@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {openDb} from '../server/db.mjs';
 import {seed} from '../server/seed.mjs';
 import * as S from '../server/services.mjs';
-import {AppError, addDays, localToday, nextWeekday} from '../public/domain.mjs';
+import {AppError, addDays, localToday, nextWeekday, localToUtc} from '../public/domain.mjs';
 
 const NOW = Date.parse('2027-03-01T20:00:00Z'); // Monday noon in San Francisco
 let db;
@@ -12,6 +12,12 @@ const chefUser = name => db.get('SELECT u.* FROM users u JOIN chefs c ON c.user_
 const chefId = name => db.get('SELECT id FROM chefs WHERE name=?', name).id;
 const ops = () => db.get("SELECT * FROM users WHERE role='ops'");
 const rejects = (fn, status, re) => assert.throws(fn, e => e instanceof AppError && e.status === status && (!re || re.test(e.message)));
+const acceptFirst = visitId => {
+  const o = db.get("SELECT o.*, c.user_id FROM cover_offers o JOIN chefs c ON c.id=o.chef_id WHERE o.visit_id=? AND o.status='offered' ORDER BY o.created_at", visitId);
+  if (!o) return null;
+  S.respondOffer(db, db.get('SELECT * FROM users WHERE id=?', o.user_id), visitId, {accept: true}, NOW);
+  return o;
+};
 const parkVisits = () => S.myVisits(db, user('park.rivera@example.com'), NOW).filter(v => v.plan_id && v.status === 'scheduled');
 
 beforeEach(() => { db = openDb(':memory:'); seed(db, NOW); });
@@ -64,25 +70,29 @@ test('a dish containing a household allergen is blocked from the menu', () => {
   assert.equal(approved.status, 'menu_approved');
 });
 
-test('backup ladder: named backup first, then a standby chef, then a groceries-or-refund fallback', () => {
+test('backup ladder: named backup first, then a standby chef, then refund-or-keep-looking; nobody is assigned until they accept', () => {
   const maya = chefUser('Maya Okafor'), jordan = user('park.rivera@example.com');
   const [v1, v2, v3] = parkVisits();
-  // 1) Named backup (Marcus) is free.
-  let r = S.callOut(db, maya, v1.id, {reason: 'Sick'}, NOW).result;
-  assert.equal(r.rung, 'named backup');
+  // 1) Named backup (Marcus) is asked first. Nothing is confirmed to the household until he accepts.
+  S.callOut(db, maya, v1.id, {reason: 'Sick'}, NOW);
+  let after = db.get('SELECT * FROM visits WHERE id=?', v1.id);
+  assert.deepEqual([after.status, after.coverage, after.chef_id], ['uncovered', 'offered', null]);
+  let o = acceptFirst(v1.id);
+  assert.equal(o.rung, 'named backup');
   assert.equal(db.get('SELECT chef_id FROM visits WHERE id=?', v1.id).chef_id, chefId('Marcus Bell'));
   // 2) Marcus is unavailable that day; Hana holds standby.
   db.run('UPDATE availability SET active=0 WHERE chef_id=? AND date=?', chefId('Marcus Bell'), v2.date);
   db.run("UPDATE availability SET kind='work' WHERE date=? AND kind='standby'", v2.date);
   db.run("UPDATE availability SET kind='standby' WHERE chef_id=? AND date=?", chefId('Hana Kim'), v2.date);
-  r = S.callOut(db, maya, v2.id, {reason: 'Car trouble'}, NOW).result;
-  assert.equal(r.rung, 'standby chef');
+  S.callOut(db, maya, v2.id, {reason: 'Car trouble'}, NOW);
+  o = acceptFirst(v2.id);
+  assert.equal(o.rung, 'standby chef');
   assert.equal(db.get('SELECT chef_id FROM visits WHERE id=?', v2.id).chef_id, chefId('Hana Kim'));
   // 3) Nobody is free.
   db.run('UPDATE availability SET active=0 WHERE date=?', v3.date);
-  r = S.callOut(db, maya, v3.id, {reason: 'Injury'}, NOW).result;
+  const r = S.callOut(db, maya, v3.id, {reason: 'Injury'}, NOW).result;
   assert.equal(r.covered, false);
-  const after = db.get('SELECT * FROM visits WHERE id=?', v3.id);
+  after = db.get('SELECT * FROM visits WHERE id=?', v3.id);
   assert.deepEqual([after.status, after.coverage, after.chef_id], ['uncovered', 'fallback_offered', null]);
   assert.equal(db.get("SELECT COUNT(*) n FROM issues WHERE visit_id=? AND status='open' AND priority='high'", v3.id).n, 1);
   const refunded = S.chooseFallback(db, jordan, v3.id, {choice: 'refund'}, NOW);
@@ -93,18 +103,32 @@ test('backup ladder: named backup first, then a standby chef, then a groceries-o
   assert.ok(Math.abs(m.backup_fill_rate - 2 / 3) < 1e-9);
 });
 
+test('an offer that is declined or expires moves to the next chef', () => {
+  const maya = chefUser('Maya Okafor');
+  const v = parkVisits()[0];
+  S.callOut(db, maya, v.id, {reason: 'Sick'}, NOW);
+  const first = db.get("SELECT o.*, c.user_id FROM cover_offers o JOIN chefs c ON c.id=o.chef_id WHERE o.visit_id=? AND o.status='offered'", v.id);
+  S.respondOffer(db, db.get('SELECT * FROM users WHERE id=?', first.user_id), v.id, {accept: false}, NOW);
+  const second = db.get("SELECT * FROM cover_offers WHERE visit_id=? AND status='offered'", v.id);
+  assert.ok(second && second.chef_id !== first.chef_id);
+  assert.equal(S.sweepOffers(db, Date.parse(second.expires_at) + 1000), 1);
+  const third = db.get("SELECT * FROM cover_offers WHERE visit_id=? AND status='offered'", v.id);
+  assert.ok(third && ![first.chef_id, second.chef_id].includes(third.chef_id));
+});
+
 test('completion requires a grocery receipt when the chef shops', () => {
   const hana = chefUser('Hana Kim');
   const v = S.myVisits(db, hana, NOW).find(x => x.status === 'menu_approved');
   S.advanceVisit(db, hana, v.id, {}, NOW); // shopping
   S.advanceVisit(db, hana, v.id, {}, NOW); // cooking
   S.saveChecklist(db, hana, v.id, {items: {allergens: true, labeled: true, stored: true, kitchen: true}}, NOW);
-  rejects(() => S.advanceVisit(db, hana, v.id, {}, NOW), 400, /receipt/);
+  rejects(() => S.advanceVisit(db, hana, v.id, {}, localToUtc(v.date, v.start_min) + 2 * 3600e3), 400, /receipt/);
   S.addReceipt(db, hana, v.id, {amount: 17125, store: 'Rainbow Grocery'}, NOW);
-  const done = S.advanceVisit(db, hana, v.id, {}, NOW);
+  rejects(() => S.advanceVisit(db, hana, v.id, {}, NOW), 409, /under way/);
+  const done = S.advanceVisit(db, hana, v.id, {}, localToUtc(v.date, v.start_min) + 2 * 3600e3);
   assert.equal(done.status, 'completed');
   assert.equal(done.grocery_true_up, 17125 - done.grocery_deposit);
-  const rated = S.rateVisit(db, user('chen@example.com'), v.id, {rating: 5, share_consent: true}, NOW);
+  const rated = S.rateVisit(db, user('chen@example.com'), v.id, {rating: 5, share_consent: true}, NOW + 864e5);
   assert.equal(rated.rating, 5);
   assert.equal(db.get('SELECT COUNT(*) n FROM posts WHERE visit_id=? AND verified=1', v.id).n, v.menu.length);
 });
@@ -112,7 +136,12 @@ test('completion requires a grocery receipt when the chef shops', () => {
 test('a chef cannot start shopping days early, and only inside 24h can they cook without an approved menu', () => {
   const maya = chefUser('Maya Okafor');
   const v = parkVisits()[0];
-  rejects(() => S.advanceVisit(db, maya, v.id, {}, NOW), 409, /menu approved first/);
+  rejects(() => S.advanceVisit(db, maya, v.id, {}, NOW), 409, /Propose a menu/);
+  const jollof = db.get("SELECT id FROM dishes WHERE name='Jollof rice with roasted vegetables'").id;
+  S.proposeMenu(db, maya, v.id, {dish_ids: [jollof]}, NOW);
+  rejects(() => S.advanceVisit(db, maya, v.id, {}, NOW), 409, /approved first/);
+  const dayBefore = localToUtc(v.date, v.start_min) - 12 * 3600e3; // no reply 12h out: the proposed, checked menu may go ahead
+  assert.equal(S.advanceVisit(db, maya, v.id, {}, dayBefore).status, 'shopping');
 });
 
 test('access control: other households and unrelated chefs cannot open a visit; backups see a briefing without access notes', () => {
@@ -144,8 +173,10 @@ test('the scheduler keeps four visits ahead and sends uncovered weeks down the l
   assert.ok(r.created >= 2);
   const plan = db.get("SELECT p.* FROM plans p JOIN households h ON h.id=p.household_id WHERE h.name='The Park-Rivera family'");
   assert.equal(db.get(`SELECT COUNT(*) n FROM visits WHERE plan_id=? AND date>=? AND status!='cancelled'`, plan.id, localToday(later)).n, 4);
-  const covered = db.get("SELECT COUNT(*) n FROM visits WHERE plan_id=? AND coverage='covered'", plan.id).n;
-  assert.ok(covered >= 1, 'weeks without Maya were covered by the backup ladder');
+  const needing = db.get("SELECT COUNT(*) n FROM visits WHERE plan_id=? AND coverage IN ('offered','covered')", plan.id).n;
+  assert.ok(needing >= 1, 'weeks without Maya went down the backup ladder');
+  assert.ok(db.get("SELECT COUNT(*) n FROM cover_offers o JOIN visits v ON v.id=o.visit_id WHERE v.plan_id=?", plan.id).n >= 1);
+  assert.ok(S.chefStats(db, chefId('Maya Okafor')).gaps >= 1, 'weeks Maya could not do count against her');
 });
 
 test('ops cannot activate a chef until vetting is complete', () => {

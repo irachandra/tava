@@ -85,11 +85,13 @@ export function isoDate(value, field = 'Date') {
 export const minuteOfDay = (value, field = 'Time') => intIn(value, 0, 1439, field);
 
 // ---------- Time (San Francisco local) ----------
+const FORMATTERS = new Map();
+const formatter = zone => FORMATTERS.get(zone) || FORMATTERS.set(zone, new Intl.DateTimeFormat('en-US', {timeZone: zone, hourCycle: 'h23',
+  year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit'})).get(zone);
 function zoneOffsetMinutes(utcMs, zone = ZONE) {
-  const parts = Object.fromEntries(new Intl.DateTimeFormat('en-US', {timeZone: zone, hourCycle: 'h23',
-    year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit'})
-    .formatToParts(new Date(utcMs)).map(p => [p.type, p.value]));
-  const asUtc = Date.UTC(+parts.year, +parts.month - 1, +parts.day, +parts.hour, +parts.minute, +parts.second);
+  const p = {};
+  for (const part of formatter(zone).formatToParts(new Date(utcMs))) p[part.type] = part.value;
+  const asUtc = Date.UTC(+p.year, +p.month - 1, +p.day, +p.hour, +p.minute, +p.second);
   return Math.round((asUtc - utcMs) / 60000);
 }
 // Local SF date + minute-of-day -> UTC milliseconds (handles DST).
@@ -99,8 +101,10 @@ export function localToUtc(date, minute, zone = ZONE) {
   const first = guess - zoneOffsetMinutes(guess, zone) * 60000;
   return guess - zoneOffsetMinutes(first, zone) * 60000;
 }
+const DAY_FORMATTERS = new Map();
 export function localToday(nowMs = Date.now(), zone = ZONE) {
-  return new Intl.DateTimeFormat('en-CA', {timeZone: zone, year: 'numeric', month: '2-digit', day: '2-digit'}).format(new Date(nowMs));
+  const f = DAY_FORMATTERS.get(zone) || DAY_FORMATTERS.set(zone, new Intl.DateTimeFormat('en-CA', {timeZone: zone, year: 'numeric', month: '2-digit', day: '2-digit'})).get(zone);
+  return f.format(new Date(nowMs));
 }
 export function addDays(date, days) {
   const [y, m, d] = date.split('-').map(Number);
@@ -140,15 +144,23 @@ export function quote({tier, groceryMode, people, hourlyRate, reliability}) {
 }
 
 // Household cancellation policy (hypothesis): >=48h free, 24-48h half the chef's labor, <24h full labor.
-// Groceries are refunded unless receipts show they were already bought.
+// Never charged when we had no confirmed chef, or when the chef changed inside the 48-hour window.
+export const GROCERY_OVERAGE = 1.2; // receipts above deposit x this need household approval
 export function cancellationCharge(visit, nowMs = Date.now()) {
   const h = hoursUntil(visit.date, visit.start_min, nowMs);
   const groceries = Math.min(visit.grocery_actual || 0, visit.grocery_deposit || 0);
+  if (visit.status === 'uncovered' || ['offered', 'fallback_offered'].includes(visit.coverage))
+    return {labor: 0, groceries, policy: 'No charge: we hadn’t confirmed a chef for this visit.'};
+  if (visit.coverage === 'covered' && visit.covered_at && hoursUntil(visit.date, visit.start_min, Date.parse(visit.covered_at)) < 48)
+    return {labor: 0, groceries, policy: 'No charge: your chef changed less than 48 hours before the visit.'};
   if (h >= 48) return {labor: 0, groceries, policy: 'Free cancellation (48+ hours ahead).'};
   if (h >= 24) return {labor: Math.round(visit.labor / 2), groceries, policy: 'Half of the chef’s labor (24–48 hours ahead).'};
   return {labor: visit.labor, groceries, policy: 'Full chef labor (under 24 hours ahead).'};
 }
 
+// Groceries the household can be billed for: receipts up to the cap, or everything once they approve the overage.
+export const groceryCap = deposit => Math.round((deposit || 0) * GROCERY_OVERAGE);
+export const billableGroceries = v => v.grocery_approved ? (v.grocery_actual || 0) : Math.min(v.grocery_actual || 0, v.grocery_cap || groceryCap(v.grocery_deposit));
 // Grocery true-up after receipts: positive = household owes, negative = household is refunded.
 export const groceryTrueUp = (deposit, actual) => (actual || 0) - (deposit || 0);
 
@@ -175,28 +187,53 @@ export function eligibility(chef, need) {
   return {ok: reasons.length === 0, reasons};
 }
 
-export function scoreChef(chef, need, stats = {}) {
+// Transparent score. Evidence from real visits outweighs anything a chef declares about themselves,
+// and small samples are shrunk toward a prior so one review or one call-out can't dominate.
+export const RATING_PRIOR = 4.4, RATING_WEIGHT = 5;        // Bayesian average: behaves like 5 visits at 4.4
+export const RELIABILITY_PRIOR = 0.04, RELIABILITY_WEIGHT = 12; // smoothed call-out rate: like 12 jobs at 4%
+export function bayesRating(stats = {}) {
+  const n = stats.rating_n || 0;
+  return (( stats.rating_sum || 0) + RATING_PRIOR * RATING_WEIGHT) / (n + RATING_WEIGHT);
+}
+export function callOutRate(stats = {}) {
+  const misses = (stats.call_outs || 0) + 0.5 * (stats.gaps || 0), jobs = (stats.completed || 0) + (stats.call_outs || 0);
+  return (misses + RELIABILITY_PRIOR * RELIABILITY_WEIGHT) / (jobs + RELIABILITY_WEIGHT);
+}
+export function scoreChef(chef, need, stats = {}, {slotFit = null} = {}) {
   const reasons = [];
   let score = 0;
-  const cooked = (chef.dishes || []).filter(d => d.times_cooked > 0);
-  const cuisineHits = new Set((chef.dishes || []).filter(d => (need.cuisines || []).includes(d.cuisine)).map(d => d.cuisine));
-  const cookedCuisine = cooked.filter(d => (need.cuisines || []).includes(d.cuisine));
-  score += cuisineHits.size * 12 + Math.min(cookedCuisine.length, 6) * 4;
-  if (cuisineHits.size) reasons.push(`Cooks ${[...cuisineHits].join(', ')}`);
-  if (cookedCuisine.length) reasons.push(`${cookedCuisine.length} matching dish${cookedCuisine.length > 1 ? 'es' : ''} verified from real visits`);
-  const dietDishes = (chef.dishes || []).filter(d => (need.diets || []).every(x => (d.tags || []).includes(x)) && !(d.allergens || []).some(a => (need.allergies || []).includes(a)));
-  if ((need.diets || []).length) { score += Math.min(dietDishes.length, 8) * 3; if (dietDishes.length) reasons.push(`${dietDishes.length} dishes fit your diet`); }
-  const completed = stats.completed || 0, cancelled = stats.cancelled || 0;
-  if (completed) { score += Math.min(completed, 20); reasons.push(`${completed} completed visit${completed > 1 ? 's' : ''}`); }
-  const cancelRate = completed + cancelled ? cancelled / (completed + cancelled) : 0;
-  score -= Math.round(cancelRate * 40);
-  if (completed + cancelled >= 3 && cancelRate === 0) reasons.push('No cancellations');
-  if (stats.rating) { score += Math.round((stats.rating - 3) * 6); reasons.push(`Rated ${stats.rating.toFixed(1)}`); }
-  if (chef.home_neighborhood === need.neighborhood) { score += 6; reasons.push('Lives nearby'); }
+  const cuisines = need.cuisines || [], diets = need.diets || [], allergies = need.allergies || [];
+  const dishes = chef.dishes || [];
+  const verified = dishes.filter(d => d.times_cooked > 0);
+  const vCuisines = new Set(verified.filter(d => cuisines.includes(d.cuisine)).map(d => d.cuisine));
+  const dCuisines = new Set(dishes.filter(d => cuisines.includes(d.cuisine) && !vCuisines.has(d.cuisine)).map(d => d.cuisine));
+  score += Math.min(vCuisines.size, 3) * 10 + Math.min(dCuisines.size, 3) * 3;
+  if (vCuisines.size) reasons.push(`Has cooked ${[...vCuisines].join(', ')} on real visits`);
+  if (dCuisines.size) reasons.push(`Also offers ${[...dCuisines].join(', ')}`);
+  if (diets.length) {
+    const fits = d => diets.every(x => (d.tags || []).includes(x)) && !(d.allergens || []).some(a => allergies.includes(a));
+    const vFit = verified.filter(fits).length, dFit = dishes.filter(fits).length - vFit;
+    score += Math.min(vFit, 4) * 3 + Math.min(dFit, 4);
+    if (vFit + dFit) reasons.push(`${vFit + dFit} dish${vFit + dFit > 1 ? 'es' : ''} fit your diet${vFit ? ` (${vFit} cooked before)` : ''}`);
+  }
+  const completed = stats.completed || 0;
+  score += Math.min(completed, 20) * 0.5;
+  if (completed) reasons.push(`${completed} completed visit${completed > 1 ? 's' : ''}`);
+  if (stats.repeat_households) { score += Math.min(stats.repeat_households, 5) * 3; reasons.push(`${stats.repeat_households} household${stats.repeat_households > 1 ? 's' : ''} rebooked them 3+ times`); }
+  const rating = bayesRating(stats);
+  score += Math.round((rating - 4.0) * 20);
+  if (stats.rating_n) reasons.push(`Rated ${(stats.rating_sum / stats.rating_n).toFixed(1)} (${stats.rating_n} review${stats.rating_n > 1 ? 's' : ''})`);
+  const cancelRate = callOutRate(stats);
+  score -= Math.round(cancelRate * 100);
+  if (completed >= 5 && !stats.call_outs) reasons.push('No call-outs');
+  if (chef.home_neighborhood === need.neighborhood) { score += 4; reasons.push('Lives nearby'); }
+  if (slotFit === true) { score += 8; reasons.push('Free at your preferred times'); }
+  else if (slotFit === false) { score -= 10; reasons.push('No openings at your preferred times'); }
   if (need.budget && need.tier) {
     const q = quote({tier: need.tier, groceryMode: need.groceryMode || 'chef_shops', people: need.people || 2, hourlyRate: chef.hourly_rate, reliability: true});
-    if (q.total > need.budget) { score -= 15; reasons.push(`About ${money(q.total - need.budget)} over your weekly budget`); }
+    const weekly = need.cadence === 'biweekly' ? q.total / 2 : q.total;
+    if (weekly > need.budget) { score -= 15; reasons.push(`About ${money(weekly - need.budget)} over your weekly budget`); }
     else reasons.push('Within your budget');
   }
-  return {score, reasons, cancelRate};
+  return {score: Math.round(score), reasons, cancelRate, rating};
 }

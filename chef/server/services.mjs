@@ -1,16 +1,21 @@
 // Tidy Chef business logic. Every money figure is recomputed here; the browser only previews.
-import {randomUUID, randomBytes} from 'node:crypto';
+import {randomUUID, randomBytes, createHash} from 'node:crypto';
 import {j} from './db.mjs';
 import {
   TIERS, GROCERY_MODES, NEIGHBORHOODS, PILOT_NEIGHBORHOODS, DIETS, ALLERGENS, CUISINES, CHECKLIST, ACTIVE_STATES,
   MENU_LOCK_HOURS, AppError, fail, clean, listOf, intIn, isoDate, minuteOfDay, quote, visitMinutes, cancellationCharge,
   allergenConflicts, dietGaps, eligibility, scoreChef, hoursUntil, localToday, addDays, weekday, nextWeekday, clock,
-  DAY_NAMES, money, groceryTrueUp,
+  DAY_NAMES, money, groceryTrueUp, groceryCap, billableGroceries, localToUtc, bayesRating,
 } from '../public/domain.mjs';
 
 export const MIN_LEAD_HOURS = 24;      // bookings must start at least this far ahead
 export const TRAVEL_BUFFER = 30;       // minutes kept free between a chef's visits
 export const PLAN_HORIZON = 4;         // visits kept scheduled ahead for each plan
+export const OFFER_MINUTES = 45;       // a covering chef has this long to accept
+export const LATE_HOURS = 6;           // inside this window offers go to several chefs at once
+export const URGENT_HOURS = 3;         // inside this window ops is paged on every call-out
+export const RECEIPT_WINDOW_HOURS = 48; // receipts accepted this long after completion
+export const OPENINGS_DAYS = 28;       // how far ahead the booking screen looks
 const SESSION_DAYS = 14;
 const ACTIVE_SQL = `(${ACTIVE_STATES.map(s => `'${s}'`).join(',')})`;
 
@@ -31,6 +36,29 @@ export function sessionUser(db, token, now = Date.now()) {
   return row || null;
 }
 export const signOut = (db, token) => { if (token) db.run('DELETE FROM sessions WHERE token=?', token); };
+
+// Email sign-in links. Only a hash of the token is stored; links work once and expire after 15 minutes.
+export const LOGIN_MINUTES = 15;
+const hashToken = t => createHash('sha256').update(t).digest('hex');
+export function requestLogin(db, email, now = Date.now()) {
+  const user = db.get('SELECT * FROM users WHERE email=?', clean(email, 120).toLowerCase());
+  if (!user) return null; // callers respond identically either way, so emails can't be probed
+  const token = randomBytes(32).toString('base64url');
+  db.run('INSERT INTO login_tokens(token_hash,user_id,expires_at) VALUES(?,?,?)', hashToken(token), user.id, stampOf(now + LOGIN_MINUTES * 60000));
+  return {token, user};
+}
+export function verifyLogin(db, token, now = Date.now()) {
+  const row = db.get('SELECT * FROM login_tokens WHERE token_hash=?', hashToken(String(token || '')));
+  if (!row || row.used_at || row.expires_at <= stampOf(now)) fail('This sign-in link has expired. Request a new one.', 401);
+  db.run('UPDATE login_tokens SET used_at=? WHERE token_hash=?', stampOf(now), row.token_hash);
+  return signIn(db, row.user_id, now);
+}
+// Fixed-window rate limit stored in SQLite so it holds across restarts and processes.
+export function hit(db, key, limit, windowMs, now = Date.now()) {
+  const bucket = Math.floor(now / windowMs), k = `${key}:${bucket}`;
+  db.run('INSERT INTO rate_limits(key,count,expires_at) VALUES(?,1,?) ON CONFLICT(key) DO UPDATE SET count=count+1', k, (bucket + 1) * windowMs);
+  if (db.get('SELECT count FROM rate_limits WHERE key=?', k).count > limit) fail('Too many requests. Wait a minute and try again.', 429);
+}
 
 export function createAccount(db, input, now = Date.now()) {
   const role = ['household', 'chef'].includes(input.role) ? input.role : fail('Choose household or chef.');
@@ -84,47 +112,59 @@ export function saveHousehold(db, user, input, now = Date.now()) {
   const groceryMode = GROCERY_MODES[input.grocery_mode] ? input.grocery_mode : 'chef_shops';
   const h = {
     name: clean(input.name, 80) || fail('Name your household, for example "The Park family".'),
-    neighborhood, address: clean(input.address, 160), people: intIn(input.people, 1, 20, 'People'),
+    neighborhood, address: input.address !== undefined ? clean(input.address, 160) : existing?.address || '', people: intIn(input.people, 1, 20, 'People'),
     diets: listOf(input.diets, DIETS, 'diets'), allergies: listOf(input.allergies, ALLERGENS, 'allergies'),
     cuisines: listOf(input.cuisines, CUISINES, 'cuisines'), dislikes: clean(input.dislikes, 300),
-    kitchen_notes: clean(input.kitchen_notes, 500), access_notes: clean(input.access_notes, 300),
+    kitchen_notes: clean(input.kitchen_notes, 500), access_notes: input.access_notes !== undefined ? clean(input.access_notes, 300) : existing?.access_notes || '',
     budget: input.budget ? intIn(input.budget, 0, 500000, 'Weekly budget') : 0, tier, grocery_mode: groceryMode,
   };
-  const t = stampOf(now);
-  if (existing) {
-    db.run(`UPDATE households SET name=?,neighborhood=?,address=?,people=?,diets=?,allergies=?,cuisines=?,dislikes=?,kitchen_notes=?,access_notes=?,budget=?,tier=?,grocery_mode=?,version=version+1,updated_at=? WHERE id=?`,
-      h.name, h.neighborhood, h.address, h.people, j(h.diets), j(h.allergies), j(h.cuisines), h.dislikes, h.kitchen_notes, h.access_notes, h.budget, h.tier, h.grocery_mode, t, existing.id);
-  } else {
-    db.run(`INSERT INTO households(id,user_id,name,neighborhood,address,people,diets,allergies,cuisines,dislikes,kitchen_notes,access_notes,budget,tier,grocery_mode,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-      id(), user.id, h.name, h.neighborhood, h.address, h.people, j(h.diets), j(h.allergies), j(h.cuisines), h.dislikes, h.kitchen_notes, h.access_notes, h.budget, h.tier, h.grocery_mode, t, t);
-  }
-  if (!PILOT_NEIGHBORHOODS.includes(neighborhood)) db.run('INSERT OR IGNORE INTO waitlist(id,user_id,neighborhood,created_at) VALUES(?,?,?,?)', id(), user.id, neighborhood, t);
-  return myHousehold(db, user);
+  return db.tx(() => {
+    const t = stampOf(now);
+    if (existing) {
+      db.run(`UPDATE households SET name=?,neighborhood=?,address=?,people=?,diets=?,allergies=?,cuisines=?,dislikes=?,kitchen_notes=?,access_notes=?,budget=?,tier=?,grocery_mode=?,version=version+1,updated_at=? WHERE id=?`,
+        h.name, h.neighborhood, h.address, h.people, j(h.diets), j(h.allergies), j(h.cuisines), h.dislikes, h.kitchen_notes, h.access_notes, h.budget, h.tier, h.grocery_mode, t, existing.id);
+    } else {
+      db.run(`INSERT INTO households(id,user_id,name,neighborhood,address,people,diets,allergies,cuisines,dislikes,kitchen_notes,access_notes,budget,tier,grocery_mode,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+        id(), user.id, h.name, h.neighborhood, h.address, h.people, j(h.diets), j(h.allergies), j(h.cuisines), h.dislikes, h.kitchen_notes, h.access_notes, h.budget, h.tier, h.grocery_mode, t, t);
+    }
+    if (!PILOT_NEIGHBORHOODS.includes(neighborhood)) db.run('INSERT OR IGNORE INTO waitlist(id,user_id,neighborhood,created_at) VALUES(?,?,?,?)', id(), user.id, neighborhood, t);
+    const same = (a, b) => JSON.stringify([...a].sort()) === JSON.stringify([...b].sort());
+    if (existing && (!same(existing.allergies, h.allergies) || !same(existing.diets, h.diets) || existing.neighborhood !== h.neighborhood))
+      recheckHouseholdVisits(db, householdFor(db, user), user, now);
+    return myHousehold(db, user);
+  });
 }
 const playbookOf = (db, householdId) => db.all('SELECT * FROM playbook WHERE household_id=? ORDER BY created_at DESC', householdId);
 
-// Who may read a household's playbook: the household, ops, and chefs assigned (or named as backup) to its upcoming or recent visits.
-function canBrief(db, user, householdId) {
+// Who may read or add to a household's playbook: the household, ops, and chefs with a current relationship:
+// assigned, named backup or holding an open cover offer for a visit in the next 30 days, cooked for them in the
+// last 14 days, or primary/backup on their active plan. Access ends when the relationship does.
+function canBrief(db, user, householdId, now = Date.now()) {
   if (user.role === 'ops') return true;
   if (user.role === 'household') return householdFor(db, user)?.id === householdId;
   const chef = chefFor(db, user);
   if (!chef) return false;
-  return !!db.get(`SELECT 1 FROM visits WHERE household_id=? AND (chef_id=? OR backup_chef_id=?) LIMIT 1`, householdId, chef.id, chef.id)
+  const today = localToday(now);
+  return !!db.get(`SELECT 1 FROM visits v WHERE v.household_id=? AND (
+        (v.status IN ${ACTIVE_SQL} AND v.date BETWEEN ? AND ? AND (v.chef_id=? OR v.backup_chef_id=?
+          OR EXISTS (SELECT 1 FROM cover_offers o WHERE o.visit_id=v.id AND o.chef_id=? AND o.status='offered')))
+     OR (v.status='completed' AND v.chef_id=? AND v.date>=?)) LIMIT 1`,
+      householdId, addDays(today, -1), addDays(today, 30), chef.id, chef.id, chef.id, chef.id, addDays(today, -14))
     || !!db.get(`SELECT 1 FROM plans WHERE household_id=? AND status='active' AND (chef_id=? OR backup_chef_id=?)`, householdId, chef.id, chef.id);
 }
 export function addPlaybookEntry(db, user, input, now = Date.now()) {
   requireRole(user, 'household', 'chef', 'ops');
   const householdId = user.role === 'household' ? householdFor(db, user)?.id : String(input.household_id || '');
-  if (!householdId || !canBrief(db, user, householdId)) fail('You cannot edit this household’s playbook.', 403);
+  if (!householdId || !canBrief(db, user, householdId, now)) fail('You cannot edit this household’s playbook.', 403);
   const kind = ['favorite', 'avoid', 'note'].includes(input.kind) ? input.kind : fail('Choose favorite, avoid or note.');
   const text = clean(input.text, 300) || fail('Write the playbook entry.');
   db.run('INSERT INTO playbook(id,household_id,kind,text,author_id,author_name,created_at) VALUES(?,?,?,?,?,?,?)', id(), householdId, kind, text, user.id, user.name, stampOf(now));
   return playbookOf(db, householdId);
 }
-export function removePlaybookEntry(db, user, entryId) {
+export function removePlaybookEntry(db, user, entryId, now = Date.now()) {
   requireRole(user, 'household', 'ops');
   const e = db.get('SELECT * FROM playbook WHERE id=?', String(entryId));
-  if (!e || !canBrief(db, user, e.household_id)) fail('Entry not found.', 404);
+  if (!e || !canBrief(db, user, e.household_id, now)) fail('Entry not found.', 404);
   db.run('DELETE FROM playbook WHERE id=?', e.id);
   return playbookOf(db, e.household_id);
 }
@@ -132,13 +172,30 @@ export function removePlaybookEntry(db, user, entryId) {
 // ---------- Chefs ----------
 const chefFor = (db, user) => db.get('SELECT * FROM chefs WHERE user_id=?', user.id);
 const dishesOf = (db, chefId) => db.all('SELECT * FROM dishes WHERE chef_id=? AND active=1 ORDER BY times_cooked DESC, name', chefId);
-export function chefStats(db, chefId) {
-  const s = db.get(`SELECT
-     SUM(CASE WHEN status='completed' AND chef_id=? THEN 1 ELSE 0 END) completed,
-     AVG(CASE WHEN chef_id=? AND rating IS NOT NULL THEN rating END) rating
-   FROM visits`, chefId, chefId);
-  const callOuts = db.get(`SELECT COUNT(*) n FROM events WHERE kind='call_out' AND actor_id=(SELECT user_id FROM chefs WHERE id=?)`, chefId).n;
-  return {completed: s.completed || 0, cancelled: callOuts || 0, rating: s.rating ? Number(s.rating) : null};
+// Chef stats live in chef_stats and are updated on write, so matching never scans visits or events.
+const STATS0 = {completed: 0, call_outs: 0, gaps: 0, rating_sum: 0, rating_n: 0, repeat_households: 0};
+export const statsOf = (db, chefId) => db.get('SELECT * FROM chef_stats WHERE chef_id=?', chefId) || {...STATS0, chef_id: chefId};
+export const publicStats = s => ({completed: s.completed || 0, cancelled: s.call_outs || 0, gaps: s.gaps || 0,
+  rating: s.rating_n ? s.rating_sum / s.rating_n : null, reviews: s.rating_n || 0, repeat_households: s.repeat_households || 0});
+export const chefStats = (db, chefId) => publicStats(statsOf(db, chefId));
+function bumpStat(db, chefId, field, by = 1) {
+  if (!chefId || !(field in STATS0)) return;
+  db.run(`INSERT INTO chef_stats(chef_id, ${field}) VALUES(?, ?) ON CONFLICT(chef_id) DO UPDATE SET ${field}=${field}+excluded.${field}`, chefId, by);
+}
+// Full rebuild from source tables: used after seeding, migrations, or to audit the counters.
+export function recomputeStats(db) {
+  db.tx(() => {
+    db.run('DELETE FROM chef_stats');
+    db.run(`INSERT INTO chef_stats(chef_id, completed, rating_sum, rating_n, call_outs, gaps, repeat_households)
+      SELECT c.id,
+        (SELECT COUNT(*) FROM visits v WHERE v.chef_id=c.id AND v.status='completed'),
+        (SELECT COALESCE(SUM(rating),0) FROM visits v WHERE v.chef_id=c.id AND v.rating IS NOT NULL),
+        (SELECT COUNT(rating) FROM visits v WHERE v.chef_id=c.id AND v.rating IS NOT NULL),
+        (SELECT COUNT(*) FROM events e WHERE e.kind='call_out' AND e.actor_id=c.user_id),
+        (SELECT COUNT(*) FROM events e WHERE e.kind='primary_unavailable' AND e.actor_id=c.user_id),
+        (SELECT COUNT(*) FROM (SELECT household_id FROM visits v WHERE v.chef_id=c.id AND v.status='completed' GROUP BY household_id HAVING COUNT(*)>=3))
+      FROM chefs c`);
+  });
 }
 export function publicChef(db, chefId) {
   const c = db.get('SELECT * FROM chefs WHERE id=?', String(chefId));
@@ -154,6 +211,9 @@ export function myChef(db, user) {
   if (!c) return null;
   return {...c, dishes: dishesOf(db, c.id), stats: chefStats(db, c.id)};
 }
+// Profile edits. Once a chef is active, anything that widens who they can be matched with (areas, services, diets,
+// allergy training) waits for ops review. Narrowing applies at once and re-checks their upcoming visits.
+const SAFETY_FIELDS = ['neighborhoods', 'tiers', 'diets', 'allergy_safe'];
 export function saveChef(db, user, input, now = Date.now()) {
   requireRole(user, 'chef');
   const existing = chefFor(db, user);
@@ -167,14 +227,29 @@ export function saveChef(db, user, input, now = Date.now()) {
     neighborhoods: areas, tiers, diets: listOf(input.diets, DIETS, 'diets'), allergy_safe: listOf(input.allergy_safe, ALLERGENS, 'allergy training'),
     hourly_rate: intIn(input.hourly_rate, 2500, 20000, 'Hourly rate (cents)'), photo: /^https:\/\//.test(input.photo || '') ? clean(input.photo, 400) : ''};
   const t = stampOf(now);
-  if (existing) {
-    db.run('UPDATE chefs SET name=?,bio=?,home_neighborhood=?,neighborhoods=?,tiers=?,diets=?,allergy_safe=?,hourly_rate=?,photo=?,version=version+1,updated_at=? WHERE id=?',
-      c.name, c.bio, c.home_neighborhood, j(c.neighborhoods), j(c.tiers), j(c.diets), j(c.allergy_safe), c.hourly_rate, c.photo, t, existing.id);
-  } else {
-    db.run('INSERT INTO chefs(id,user_id,name,bio,home_neighborhood,neighborhoods,tiers,diets,allergy_safe,hourly_rate,photo,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',
-      id(), user.id, c.name, c.bio, c.home_neighborhood, j(c.neighborhoods), j(c.tiers), j(c.diets), j(c.allergy_safe), c.hourly_rate, c.photo, t, t);
-  }
-  return myChef(db, user);
+  return db.tx(() => {
+    if (existing) {
+      let pending = existing.pending_changes || {}, narrowed = false;
+      if (existing.status === 'active') {
+        pending = {};
+        for (const f of SAFETY_FIELDS) {
+          const added = c[f].filter(x => !existing[f].includes(x));
+          if (added.length) pending[f] = added;
+          if (existing[f].some(x => !c[f].includes(x))) narrowed = true;
+          c[f] = existing[f].filter(x => c[f].includes(x));
+        }
+        if (Object.keys(pending).length) notifyOps(db, null, 'Chef profile changes to review',
+          `${c.name} asked to add: ${Object.entries(pending).map(([k, v]) => `${k.replace('_', ' ')}: ${v.join(', ')}`).join('; ')}.`, now);
+      }
+      db.run('UPDATE chefs SET name=?,bio=?,home_neighborhood=?,neighborhoods=?,tiers=?,diets=?,allergy_safe=?,hourly_rate=?,photo=?,pending_changes=?,version=version+1,updated_at=? WHERE id=?',
+        c.name, c.bio, c.home_neighborhood, j(c.neighborhoods), j(c.tiers), j(c.diets), j(c.allergy_safe), c.hourly_rate, c.photo, JSON.stringify(pending), t, existing.id);
+      if (narrowed) recheckChefVisits(db, existing.id, user, `${c.name} changed what they offer`, now);
+    } else {
+      db.run('INSERT INTO chefs(id,user_id,name,bio,home_neighborhood,neighborhoods,tiers,diets,allergy_safe,hourly_rate,photo,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',
+        id(), user.id, c.name, c.bio, c.home_neighborhood, j(c.neighborhoods), j(c.tiers), j(c.diets), j(c.allergy_safe), c.hourly_rate, c.photo, t, t);
+    }
+    return myChef(db, user);
+  });
 }
 export function submitChef(db, user) {
   requireRole(user, 'chef');
@@ -244,16 +319,51 @@ function freeFor(db, chefId, date, start, minutes, {allowStandby = false, ignore
     chefId, date, ignoreVisit, start + minutes + TRAVEL_BUFFER, TRAVEL_BUFFER, start);
   return clash ? null : block;
 }
-// Earliest open windows for a chef (work blocks only), for the booking screen.
-function openings(db, chefId, minutes, now, limit = 6) {
-  const earliest = localToday(now);
-  const out = [];
-  for (const b of db.all("SELECT * FROM availability WHERE chef_id=? AND active=1 AND kind='work' AND date>=? ORDER BY date,start_min LIMIT 60", chefId, earliest)) {
-    for (let s = b.start_min; s + minutes <= b.end_min && out.length < limit; s += 60) {
-      if (hoursUntil(b.date, s, now) < MIN_LEAD_HOURS) continue;
-      if (freeFor(db, chefId, b.date, s, minutes)) { out.push({date: b.date, start_min: s}); break; }
+// A household can't have two visits at once.
+function householdClash(db, householdId, date, start, minutes, ignoreVisit = null) {
+  return !!db.get(`SELECT 1 FROM visits WHERE household_id=? AND date=? AND status IN ${ACTIVE_SQL} AND id IS NOT ? AND start_min < ? AND start_min + minutes > ?`,
+    householdId, date, ignoreVisit, start + minutes, start);
+}
+
+// Booking preferences: weekdays (0-6) and a start-time window in minutes. Empty means any.
+function prefOf(input = {}) {
+  const days = String(input.days ?? '').split(',').filter(x => /^[0-6]$/.test(x)).map(Number);
+  const from = /^\d+$/.test(String(input.from ?? '')) ? Math.min(Number(input.from), 1439) : 0;
+  const to = /^\d+$/.test(String(input.to ?? '')) ? Math.min(Number(input.to), 1439) : 1439;
+  return {days, from, to: Math.max(from, to), set: days.length > 0 || from > 0 || to < 1439};
+}
+// Open start times for many chefs at once: two queries total, then in-memory interval checks.
+// Returns Map(chefId -> [{date, start_min}]) with at most `perChef` openings and 2 per day.
+function openingsFor(db, chefIds, minutes, now, pref = prefOf(), perChef = 8) {
+  const out = new Map(chefIds.map(id => [id, []]));
+  if (!chefIds.length) return out;
+  const firstDay = localToday(now), lastDay = addDays(firstDay, OPENINGS_DAYS), ids = JSON.stringify(chefIds);
+  const blocks = db.lean(`SELECT chef_id, date, start_min, end_min FROM availability WHERE active=1 AND kind='work' AND date>=? AND date<=?
+    AND chef_id IN (SELECT value FROM json_each(?)) ORDER BY chef_id, date, start_min`, firstDay, lastDay, ids);
+  const busy = new Map();
+  for (const v of db.lean(`SELECT chef_id, date, start_min, minutes FROM visits WHERE status IN ${ACTIVE_SQL} AND date>=? AND date<=?
+    AND chef_id IN (SELECT value FROM json_each(?))`, firstDay, lastDay, ids)) {
+    const k = v.chef_id + '|' + v.date; (busy.get(k) || busy.set(k, []).get(k)).push(v);
+  }
+  // Earliest bookable local moment (now + MIN_LEAD_HOURS), compared as (date, minute) to avoid time-zone math per slot.
+  const lead = new Date(now + MIN_LEAD_HOURS * 3600e3);
+  const leadDate = localToday(lead.getTime());
+  const leadMin = Math.ceil((lead.getTime() - localToUtc(leadDate, 0)) / 60000);
+  const perDay = new Map();
+  for (const b of blocks) {
+    const list = out.get(b.chef_id);
+    if (list.length >= perChef) continue;
+    if (pref.days.length && !pref.days.includes(weekday(b.date))) continue;
+    const clashes = busy.get(b.chef_id + '|' + b.date) || [];
+    const dayKey = b.chef_id + '|' + b.date;
+    for (let s = Math.ceil(Math.max(b.start_min, pref.from) / 30) * 30; s <= pref.to && s + minutes <= b.end_min; s += 30) {
+      if (b.date < leadDate || (b.date === leadDate && s < leadMin)) continue;
+      if (clashes.some(v => v.start_min < s + minutes + TRAVEL_BUFFER && v.start_min + v.minutes + TRAVEL_BUFFER > s)) continue;
+      list.push({date: b.date, start_min: s});
+      const n = (perDay.get(dayKey) || 0) + 1; perDay.set(dayKey, n);
+      if (n >= 2 || list.length >= perChef) break;
+      s += 60; // spread the two options for a day apart
     }
-    if (out.length >= limit) break;
   }
   return out;
 }
@@ -261,40 +371,72 @@ function openings(db, chefId, minutes, now, limit = 6) {
 // ---------- Matching ----------
 function needOf(h, overrides = {}) {
   return {neighborhood: h.neighborhood, tier: overrides.tier || h.tier, groceryMode: overrides.grocery_mode || h.grocery_mode,
-    diets: h.diets, allergies: h.allergies, cuisines: h.cuisines, people: h.people, budget: h.budget};
+    diets: h.diets, allergies: h.allergies, cuisines: h.cuisines, people: overrides.people || h.people, budget: h.budget, cadence: overrides.cadence};
 }
-function rankChefs(db, need, exclude = []) {
-  return db.all("SELECT * FROM chefs WHERE status='active'").filter(c => !exclude.includes(c.id)).map(c => {
-    const chef = {...c, dishes: dishesOf(db, c.id)};
-    const el = eligibility(chef, need);
-    if (!el.ok) return null;
-    const stats = chefStats(db, c.id);
-    return {chef, stats, ...scoreChef(chef, need, stats)};
-  }).filter(Boolean).sort((a, b) => b.score - a.score || a.chef.hourly_rate - b.chef.hourly_rate);
+// Active chefs with their dishes and stats, cached in memory and rebuilt only when the roster version changes
+// (bumped by triggers on chefs, dishes and chef_stats). Cached objects are shared: treat them as read-only.
+function candidates(db, exclude = []) {
+  const version = db.get("SELECT value FROM meta WHERE key='roster'").value;
+  if (db._roster?.version !== version) {
+    const dishes = new Map();
+    for (const d of db.all("SELECT d.* FROM dishes d JOIN chefs c ON c.id=d.chef_id WHERE c.status='active' AND d.active=1 ORDER BY d.times_cooked DESC, d.name"))
+      (dishes.get(d.chef_id) || dishes.set(d.chef_id, []).get(d.chef_id)).push(Object.freeze(d));
+    const stats = new Map(db.all("SELECT s.* FROM chef_stats s JOIN chefs c ON c.id=s.chef_id WHERE c.status='active'").map(r => [r.chef_id, Object.freeze(r)]));
+    db._roster = {version, list: db.all("SELECT * FROM chefs WHERE status='active'")
+      .map(c => Object.freeze({chef: Object.freeze({...c, dishes: Object.freeze(dishes.get(c.id) || [])}), stats: stats.get(c.id) || STATS0}))};
+  }
+  if (!exclude.length) return db._roster.list;
+  const skip = new Set(exclude.filter(Boolean));
+  return db._roster.list.filter(r => !skip.has(r.chef.id));
+}
+// Who is free at one time slot, for every chef at once: two queries, then interval checks in memory.
+// Returns Map(chefId -> 'work' | 'standby'); chefs not in the map are not free. Work time is preferred over standby.
+function freeMap(db, date, start, minutes, ignoreVisit = null) {
+  const out = new Map();
+  for (const b of db.lean("SELECT chef_id, kind FROM availability WHERE date=? AND active=1 AND start_min<=? AND end_min>=?", date, start, start + minutes))
+    if (out.get(b.chef_id) !== 'work') out.set(b.chef_id, b.kind);
+  for (const v of db.lean(`SELECT chef_id FROM visits WHERE date=? AND chef_id IS NOT NULL AND status IN ${ACTIVE_SQL} AND id IS NOT ?
+      AND start_min < ? AND start_min + minutes + ? > ?`, date, ignoreVisit, start + minutes + TRAVEL_BUFFER, TRAVEL_BUFFER, start)) out.delete(v.chef_id);
+  return out;
+}
+function rankChefs(db, need, exclude = [], slotFit = null) {
+  return candidates(db, exclude).filter(r => eligibility(r.chef, need).ok)
+    .map(r => ({...r, ...scoreChef(r.chef, need, r.stats, {slotFit: slotFit ? slotFit(r.chef.id) : null})}))
+    .sort((a, b) => b.score - a.score || a.chef.hourly_rate - b.chef.hourly_rate);
 }
 export function matches(db, user, input = {}, now = Date.now()) {
   requireRole(user, 'household');
   const h = householdFor(db, user) || fail('Tell us about your household first.', 404);
   if (!PILOT_NEIGHBORHOODS.includes(h.neighborhood)) return {waitlisted: true, neighborhood: NEIGHBORHOODS[h.neighborhood].name, results: []};
   const tier = TIERS[input.tier] ? input.tier : h.tier, groceryMode = GROCERY_MODES[input.grocery_mode] ? input.grocery_mode : h.grocery_mode;
-  const need = needOf(h, {tier, grocery_mode: groceryMode});
+  const cadence = input.cadence === 'biweekly' ? 'biweekly' : 'weekly';
+  const need = needOf(h, {tier, grocery_mode: groceryMode, cadence});
   const minutes = visitMinutes(tier, groceryMode);
-  const ranked = rankChefs(db, need);
-  const all = db.all("SELECT * FROM chefs WHERE status='active'");
-  const excluded = all.length - ranked.length;
-  return {waitlisted: false, tier, grocery_mode: groceryMode, excluded, results: ranked.map(r => ({
-    chef: {id: r.chef.id, name: r.chef.name, bio: r.chef.bio, photo: r.chef.photo, hourly_rate: r.chef.hourly_rate, home_neighborhood: r.chef.home_neighborhood,
-      dishes: r.chef.dishes.slice(0, 6), diets: r.chef.diets},
-    stats: r.stats, score: r.score, reasons: r.reasons,
-    quote: quote({tier, groceryMode, people: h.people, hourlyRate: r.chef.hourly_rate, reliability: true}),
-    openings: openings(db, r.chef.id, minutes, now),
-  }))};
+  const pref = prefOf(input);
+  const limit = Math.min(Number(input.limit) || 20, 50);
+  const pool = candidates(db);
+  const byBase = pool.filter(r => eligibility(r.chef, need).ok).map(r => ({...r, ...scoreChef(r.chef, need, r.stats)}))
+    .sort((a, b) => b.score - a.score || a.chef.hourly_rate - b.chef.hourly_rate);
+  // Openings (and the slot-fit bonus) are computed for the leading candidates only. The bonus is at most 18 points,
+  // so with preferences set we look 5x deeper than we show; chefs further down cannot reach the visible list.
+  const window = byBase.slice(0, pref.set ? Math.max(limit * 5, 100) : limit);
+  const open = openingsFor(db, window.map(r => r.chef.id), minutes, now, pref);
+  const ranked = (pref.set ? window.map(r => ({...r, ...scoreChef(r.chef, need, r.stats, {slotFit: open.get(r.chef.id).length > 0})}))
+    .sort((a, b) => b.score - a.score || a.chef.hourly_rate - b.chef.hourly_rate) : window);
+  return {waitlisted: false, tier, grocery_mode: groceryMode, cadence, pref, excluded: pool.length - byBase.length, total: byBase.length,
+    results: ranked.slice(0, limit).map(r => ({
+      chef: {id: r.chef.id, name: r.chef.name, bio: r.chef.bio, photo: r.chef.photo, hourly_rate: r.chef.hourly_rate, home_neighborhood: r.chef.home_neighborhood,
+        dishes: r.chef.dishes.slice(0, 6).map(d => ({id: d.id, name: d.name, cuisine: d.cuisine, times_cooked: d.times_cooked})), diets: r.chef.diets},
+      stats: publicStats(r.stats), score: r.score, reasons: r.reasons,
+      quote: quote({tier, groceryMode, people: h.people, hourlyRate: r.chef.hourly_rate, reliability: true}),
+      openings: open.get(r.chef.id),
+    }))};
 }
-// Suggested backup: the best other eligible chef, preferring ones who hold standby or work time that day.
-function suggestBackup(db, need, primaryId, date, start, minutes) {
-  const ranked = rankChefs(db, need, [primaryId]);
-  const free = ranked.find(r => freeFor(db, r.chef.id, date, start, minutes, {allowStandby: true}));
-  return (free || ranked[0])?.chef || null;
+// Backup for one visit: the best other eligible chef who is actually free (work or standby) at that time.
+function freeBackup(db, need, excludeIds, date, start, minutes, ranked = null) {
+  const list = ranked || rankChefs(db, need, excludeIds);
+  const free = freeMap(db, date, start, minutes);
+  return list.find(r => !excludeIds.includes(r.chef.id) && free.has(r.chef.id))?.chef || null;
 }
 
 // ---------- Booking ----------
@@ -303,19 +445,20 @@ function assertBookable(date, start, now) {
 }
 function insertVisit(db, v, now) {
   const t = stampOf(now);
-  db.run(`INSERT INTO visits(id,plan_id,household_id,chef_id,original_chef_id,backup_chef_id,tier,grocery_mode,people,trial,date,start_min,minutes,status,hourly_rate,labor,fee,reliability_fee,grocery_deposit,checklist,request_key,created_at,updated_at)
-    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,'scheduled',?,?,?,?,?,'{}',?,?,?)`,
+  db.run(`INSERT INTO visits(id,plan_id,household_id,chef_id,original_chef_id,backup_chef_id,tier,grocery_mode,people,trial,date,start_min,minutes,status,hourly_rate,labor,fee,reliability_fee,grocery_deposit,grocery_cap,checklist,request_key,created_at,updated_at)
+    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,'scheduled',?,?,?,?,?,?,'{}',?,?,?)`,
     v.id, v.plan_id, v.household_id, v.chef_id, v.chef_id, v.backup_chef_id, v.tier, v.grocery_mode, v.people, v.trial ? 1 : 0, v.date, v.start_min, v.minutes,
-    v.hourly_rate, v.labor, v.fee, v.reliability_fee, v.grocery_deposit, v.request_key, t, t);
+    v.hourly_rate, v.labor, v.fee, v.reliability_fee, v.grocery_deposit, groceryCap(v.grocery_deposit), v.request_key, t, t);
 }
-function priced(h, chef, tier, groceryMode, reliability) {
+function priced(h, chef, tier, groceryMode, reliability, hourlyRate = chef.hourly_rate, people = h.people) {
   if (!chef.tiers.includes(tier)) fail(`${chef.name} does not offer ${TIERS[tier].name.toLowerCase()}.`);
-  return quote({tier, groceryMode, people: h.people, hourlyRate: chef.hourly_rate, reliability});
+  return quote({tier, groceryMode, people, hourlyRate, reliability});
 }
 const activeChef = (db, chefId) => {
   const c = db.get("SELECT * FROM chefs WHERE id=? AND status='active'", String(chefId || ''));
   return c || fail('That chef is not available to book.', 404);
 };
+const stepDays = cadence => cadence === 'biweekly' ? 14 : 7;
 
 export function quoteFor(db, user, input) {
   requireRole(user, 'household');
@@ -324,45 +467,57 @@ export function quoteFor(db, user, input) {
   const tier = TIERS[input.tier] ? input.tier : h.tier, groceryMode = GROCERY_MODES[input.grocery_mode] ? input.grocery_mode : h.grocery_mode;
   return priced(h, chef, tier, groceryMode, input.reliability !== false);
 }
+// The address and access notes are asked for when booking, not at sign-up.
+function ensureAddress(db, h, input, now) {
+  const address = clean(input.address, 160), access = clean(input.access_notes, 300);
+  if (address || access) db.run(`UPDATE households SET address=CASE WHEN ?<>'' THEN ? ELSE address END, access_notes=CASE WHEN ?<>'' THEN ? ELSE access_notes END,
+    version=version+1, updated_at=? WHERE id=?`, address, address, access, access, stampOf(now), h.id);
+  if (!(address || h.address)) fail('Add the address where your chef will cook.');
+}
 
-// A one-time paid trial visit, the recommended first step before a weekly plan.
+// A one-time paid trial visit, the recommended first step before a weekly plan. Reliability is opt-in on trials.
 export function bookTrial(db, user, input, now = Date.now()) {
   requireRole(user, 'household');
   const key = clean(input.request_key, 80) || fail('Missing request key.');
-  const prior = db.get('SELECT id FROM visits WHERE request_key=?', key);
-  if (prior) return visitDetail(db, user, prior.id, now);
   const h = householdFor(db, user) || fail('Tell us about your household first.', 404);
+  const prior = db.get('SELECT id FROM visits WHERE request_key=? AND household_id=?', key, h.id);
+  if (prior) return visitDetail(db, user, prior.id, now);
   if (!PILOT_NEIGHBORHOODS.includes(h.neighborhood)) fail('We are not in your neighborhood yet. You are on the waitlist.', 409);
   const chef = activeChef(db, input.chef_id);
   const tier = TIERS[input.tier] ? input.tier : h.tier, groceryMode = GROCERY_MODES[input.grocery_mode] ? input.grocery_mode : h.grocery_mode;
-  const el = eligibility({...chef}, needOf(h, {tier, grocery_mode: groceryMode}));
+  const need = needOf(h, {tier, grocery_mode: groceryMode});
+  const el = eligibility({...chef}, need);
   if (!el.ok) fail(`${chef.name} is not a fit: ${el.reasons.join('; ')}.`);
   const date = isoDate(input.date), start = minuteOfDay(input.start_min);
   assertBookable(date, start, now);
-  const q = priced(h, chef, tier, groceryMode, input.reliability !== false);
+  const reliability = input.reliability === true;
+  const q = priced(h, chef, tier, groceryMode, reliability);
   const vid = id();
   db.tx(() => {
+    ensureAddress(db, h, input, now);
     if (!freeFor(db, chef.id, date, start, q.minutes)) fail('That time was just taken. Choose another opening.', 409);
-    const backup = q.reliabilityFee ? suggestBackup(db, needOf(h, {tier, grocery_mode: groceryMode}), chef.id, date, start, q.minutes) : null;
+    if (householdClash(db, h.id, date, start, q.minutes)) fail('You already have a visit at that time.', 409);
+    const backup = reliability ? freeBackup(db, need, [chef.id], date, start, q.minutes) : null;
     insertVisit(db, {id: vid, plan_id: null, household_id: h.id, chef_id: chef.id, backup_chef_id: backup?.id || null, tier, grocery_mode: groceryMode,
       people: h.people, trial: true, date, start_min: start, minutes: q.minutes, hourly_rate: chef.hourly_rate, labor: q.labor, fee: q.fee,
       reliability_fee: q.reliabilityFee, grocery_deposit: q.groceryDeposit, request_key: key}, now);
     event(db, vid, user, 'booked', `Trial ${TIERS[tier].name.toLowerCase()} booked with ${chef.name}.`, now);
     notify(db, chef.user_id, vid, 'New trial visit', `${h.name} booked a trial on ${date} at ${clock(start)}. Propose a menu.`, now);
+    if (backup) notify(db, backup.user_id, vid, 'You are a named backup', `You are the backup chef for ${h.name} on ${date}. Read their playbook so you are ready.`, now);
   });
   return visitDetail(db, user, vid, now);
 }
 
 function planDates(firstDate, cadence, count) {
-  const step = cadence === 'biweekly' ? 14 : 7;
-  return Array.from({length: count}, (_, i) => addDays(firstDate, i * step));
+  return Array.from({length: count}, (_, i) => addDays(firstDate, i * stepDays(cadence)));
 }
-// Weekly or biweekly plan with a named backup chef. All first visits are checked together and saved atomically.
+// Weekly or biweekly plan. The price is locked on the plan. Each visit gets a backup who is actually free that day,
+// preferring the household's named backup.
 export function startPlan(db, user, input, now = Date.now()) {
   requireRole(user, 'household');
   const key = clean(input.request_key, 80) || fail('Missing request key.');
-  if (db.get('SELECT id FROM visits WHERE request_key=?', key + ':0')) return myPlans(db, user, now);
   const h = householdFor(db, user) || fail('Tell us about your household first.', 404);
+  if (db.get('SELECT id FROM visits WHERE request_key=? AND household_id=?', key + ':0', h.id)) return myPlans(db, user, now);
   if (!PILOT_NEIGHBORHOODS.includes(h.neighborhood)) fail('We are not in your neighborhood yet. You are on the waitlist.', 409);
   const chef = activeChef(db, input.chef_id);
   const tier = TIERS[input.tier] ? input.tier : h.tier, groceryMode = GROCERY_MODES[input.grocery_mode] ? input.grocery_mode : h.grocery_mode;
@@ -377,28 +532,40 @@ export function startPlan(db, user, input, now = Date.now()) {
   const q = priced(h, chef, tier, groceryMode, reliability);
   if (db.get("SELECT 1 FROM plans WHERE household_id=? AND status IN ('active','paused')", h.id)) fail('You already have a plan. Pause or end it before starting another.', 409);
   const dates = planDates(first, cadence, PLAN_HORIZON);
-  let backup = null;
-  if (input.backup_chef_id) {
-    backup = activeChef(db, input.backup_chef_id);
-    if (backup.id === chef.id) fail('Choose a different chef as your backup.');
-    const bel = eligibility({...backup}, need);
-    if (!bel.ok) fail(`${backup.name} can't be your backup: ${bel.reasons.join('; ')}.`);
-  } else if (reliability) backup = suggestBackup(db, need, chef.id, first, start, q.minutes);
+  let named = null;
+  if (input.backup_chef_id && reliability) {
+    named = activeChef(db, input.backup_chef_id);
+    if (named.id === chef.id) fail('Choose a different chef as your backup.');
+    const bel = eligibility({...named}, need);
+    if (!bel.ok) fail(`${named.name} can't be your backup: ${bel.reasons.join('; ')}.`);
+  }
   const planId = id(), t = stampOf(now);
   db.tx(() => {
+    ensureAddress(db, h, input, now);
     const missing = dates.filter(d => !freeFor(db, chef.id, d, start, q.minutes));
     if (missing.length) fail(`${chef.name} isn't free on ${missing.join(', ')} at ${clock(start)}. Try another time or day.`, 409);
-    db.run(`INSERT INTO plans(id,household_id,chef_id,backup_chef_id,tier,grocery_mode,people,weekday,start_min,cadence,reliability,status,next_date,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,'active',?,?,?)`,
-      planId, h.id, chef.id, backup?.id || null, tier, groceryMode, h.people, weekday(first), start, cadence, reliability ? 1 : 0, addDays(dates.at(-1), cadence === 'biweekly' ? 14 : 7), t, t);
+    const clashes = dates.filter(d => householdClash(db, h.id, d, start, q.minutes));
+    if (clashes.length) fail(`You already have a visit on ${clashes.join(', ')} at that time.`, 409);
+    const ranked = reliability ? rankChefs(db, need, [chef.id]) : [];
+    const backups = dates.map(d => !reliability ? null
+      : named && freeFor(db, named.id, d, start, q.minutes, {allowStandby: true}) ? named
+      : freeBackup(db, need, [chef.id], d, start, q.minutes, ranked));
+    const planBackup = named || backups.find(Boolean) || null;
+    db.run(`INSERT INTO plans(id,household_id,chef_id,backup_chef_id,tier,grocery_mode,people,weekday,start_min,cadence,reliability,status,hourly_rate,anchor_date,next_date,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,'active',?,?,?,?,?)`,
+      planId, h.id, chef.id, planBackup?.id || null, tier, groceryMode, h.people, weekday(first), start, cadence, reliability ? 1 : 0, chef.hourly_rate, first,
+      addDays(dates.at(-1), stepDays(cadence)), t, t);
     dates.forEach((d, i) => {
       const vid = id();
-      insertVisit(db, {id: vid, plan_id: planId, household_id: h.id, chef_id: chef.id, backup_chef_id: backup?.id || null, tier, grocery_mode: groceryMode,
+      insertVisit(db, {id: vid, plan_id: planId, household_id: h.id, chef_id: chef.id, backup_chef_id: backups[i]?.id || null, tier, grocery_mode: groceryMode,
         people: h.people, trial: false, date: d, start_min: start, minutes: q.minutes, hourly_rate: chef.hourly_rate, labor: q.labor, fee: q.fee,
         reliability_fee: q.reliabilityFee, grocery_deposit: q.groceryDeposit, request_key: `${key}:${i}`}, now);
       event(db, vid, user, 'booked', `${cadence === 'weekly' ? 'Weekly' : 'Biweekly'} plan visit with ${chef.name}.`, now);
     });
     notify(db, chef.user_id, null, 'New recurring client', `${h.name} started a ${cadence} plan on ${DAY_NAMES[weekday(first)]}s at ${clock(start)}.`, now);
-    if (backup) notify(db, backup.user_id, null, 'You are a named backup', `You are the backup chef for ${h.name}. Read their playbook so you are ready.`, now);
+    for (const b of new Map(backups.filter(Boolean).map(b => [b.id, b])).values())
+      notify(db, b.user_id, null, 'You are a named backup', `You are a backup chef for ${h.name}. Read their playbook so you are ready.`, now);
+    const swapped = named ? dates.filter((d, i) => backups[i]?.id !== named.id) : [];
+    if (swapped.length) notify(db, user.id, null, 'Backup for some weeks', `${named.name} isn't free on ${swapped.join(', ')}, so another pre-briefed chef is your backup those weeks.`, now);
   });
   return myPlans(db, user, now);
 }
@@ -413,28 +580,40 @@ export function setBackup(db, user, planId, input, now = Date.now()) {
   requireRole(user, 'household');
   const h = householdFor(db, user) || fail('Household not found.', 404);
   const p = db.get("SELECT * FROM plans WHERE id=? AND household_id=? AND status!='ended'", String(planId), h.id) || fail('Plan not found.', 404);
+  if (!p.reliability) fail('Backups come with the reliability plan.', 409);
   const backup = activeChef(db, input.backup_chef_id);
   if (backup.id === p.chef_id) fail('Choose a different chef as your backup.');
   const bel = eligibility({...backup}, needOf(h, {tier: p.tier, grocery_mode: p.grocery_mode}));
   if (!bel.ok) fail(`${backup.name} can't be your backup: ${bel.reasons.join('; ')}.`);
+  const busy = [];
   db.tx(() => {
     db.run('UPDATE plans SET backup_chef_id=?,version=version+1,updated_at=? WHERE id=?', backup.id, stampOf(now), p.id);
-    db.run(`UPDATE visits SET backup_chef_id=?,version=version+1 WHERE plan_id=? AND status IN ${ACTIVE_SQL}`, backup.id, p.id);
+    for (const v of db.all(`SELECT * FROM visits WHERE plan_id=? AND status IN ('scheduled','menu_proposed','menu_approved')`, p.id)) {
+      if (freeFor(db, backup.id, v.date, v.start_min, v.minutes, {allowStandby: true})) db.run('UPDATE visits SET backup_chef_id=?,version=version+1 WHERE id=?', backup.id, v.id);
+      else busy.push(v.date);
+    }
     notify(db, backup.user_id, null, 'You are a named backup', `You are now the backup chef for ${h.name}.`, now);
   });
-  return myPlans(db, user, now);
+  return {plans: myPlans(db, user, now), backup_busy: busy};
 }
-// Pausing or ending cancels future visits under the normal cancellation policy.
+// Pausing or ending cancels visits 48+ hours out at no charge. Visits inside 48 hours stay on so the chef is paid.
 export function changePlan(db, user, planId, action, now = Date.now()) {
   requireRole(user, 'household');
   const h = householdFor(db, user) || fail('Household not found.', 404);
   const p = db.get('SELECT * FROM plans WHERE id=? AND household_id=?', String(planId), h.id) || fail('Plan not found.', 404);
   if (!['pause', 'resume', 'end'].includes(action)) fail('Unknown plan action.');
-  const charges = [];
+  const cancelled = [], kept = [];
   db.tx(() => {
     if (action === 'resume') {
       if (p.status !== 'paused') fail('Only a paused plan can resume.', 409);
-      const next = nextWeekday(addDays(localToday(now), 2), p.weekday);
+      const step = stepDays(p.cadence);
+      let next = nextWeekday(addDays(localToday(now), 2), p.weekday);
+      const latest = db.get(`SELECT MAX(date) d FROM visits WHERE plan_id=? AND status IN ${ACTIVE_SQL}`, p.id)?.d;
+      if (latest && next <= latest) next = addDays(latest, step);
+      if (p.cadence === 'biweekly' && p.anchor_date) {
+        const weeks = Math.round((Date.parse(next) - Date.parse(p.anchor_date)) / (7 * 864e5));
+        if (Math.abs(weeks) % 2 === 1) next = addDays(next, 7);
+      }
       db.run("UPDATE plans SET status='active',next_date=?,version=version+1,updated_at=? WHERE id=?", next, stampOf(now), p.id);
       extendPlan(db, {...p, status: 'active', next_date: next}, now);
       return;
@@ -442,47 +621,77 @@ export function changePlan(db, user, planId, action, now = Date.now()) {
     if (p.status === 'ended') fail('This plan has ended.', 409);
     for (const v of db.all(`SELECT * FROM visits WHERE plan_id=? AND status IN ${ACTIVE_SQL}`, p.id)) {
       const c = cancellationCharge(v, now);
-      if (c.labor > 0) continue; // inside the 48h window: the visit stays on so the chef is not left unpaid
+      if (c.labor > 0) { kept.push(v.date); continue; }
       cancelInternal(db, v, user, `Plan ${action === 'pause' ? 'paused' : 'ended'}`, c, now);
-      charges.push(v.date);
+      cancelled.push(v.date);
     }
     db.run('UPDATE plans SET status=?,version=version+1,updated_at=? WHERE id=?', action === 'pause' ? 'paused' : 'ended', stampOf(now), p.id);
     notify(db, db.get('SELECT user_id FROM chefs WHERE id=?', p.chef_id)?.user_id, null, `Plan ${action === 'pause' ? 'paused' : 'ended'}`, `${h.name} ${action === 'pause' ? 'paused' : 'ended'} their plan.`, now);
   });
-  return {plans: myPlans(db, user, now), cancelled: charges};
+  return {plans: myPlans(db, user, now), cancelled, kept};
 }
 
-// Keeps PLAN_HORIZON visits ahead for each active plan. Missing primary capacity goes straight to the backup ladder.
+// Keeps PLAN_HORIZON visits ahead for each active plan at the plan's locked price.
+// A week the primary chef can't do counts against their reliability and goes down the backup ladder.
 function extendPlan(db, p, now) {
   const h = db.get('SELECT * FROM households WHERE id=?', p.household_id);
   const chef = db.get('SELECT * FROM chefs WHERE id=?', p.chef_id);
-  let created = 0;
-  let next = p.next_date;
-  while (db.get(`SELECT COUNT(*) n FROM visits WHERE plan_id=? AND date>=? AND status IN ${ACTIVE_SQL}`, p.id, localToday(now)).n < PLAN_HORIZON) {
-    if (hoursUntil(next, p.start_min, now) < MIN_LEAD_HOURS) { next = addDays(next, p.cadence === 'biweekly' ? 14 : 7); continue; }
-    const q = quote({tier: p.tier, groceryMode: p.grocery_mode, people: h.people, hourlyRate: chef.hourly_rate, reliability: !!p.reliability});
+  const need = needOf(h, {tier: p.tier, grocery_mode: p.grocery_mode});
+  const step = stepDays(p.cadence), rate = p.hourly_rate || chef.hourly_rate;
+  let created = 0, next = p.next_date, guard = 0, ranked = null;
+  while (guard++ < 26 && db.get(`SELECT COUNT(*) n FROM visits WHERE plan_id=? AND date>=? AND status IN ${ACTIVE_SQL}`, p.id, localToday(now)).n < PLAN_HORIZON) {
+    const q = quote({tier: p.tier, groceryMode: p.grocery_mode, people: p.people, hourlyRate: rate, reliability: !!p.reliability});
+    if (hoursUntil(next, p.start_min, now) < MIN_LEAD_HOURS || householdClash(db, h.id, next, p.start_min, q.minutes)) { next = addDays(next, step); continue; }
+    let backup = null;
+    if (p.reliability) {
+      const named = p.backup_chef_id && db.get("SELECT * FROM chefs WHERE id=? AND status='active'", p.backup_chef_id);
+      backup = named && freeFor(db, named.id, next, p.start_min, q.minutes, {allowStandby: true}) ? named
+        : freeBackup(db, need, [chef.id], next, p.start_min, q.minutes, ranked ||= rankChefs(db, need, [chef.id]));
+    }
     const vid = id();
-    insertVisit(db, {id: vid, plan_id: p.id, household_id: h.id, chef_id: chef.id, backup_chef_id: p.backup_chef_id, tier: p.tier, grocery_mode: p.grocery_mode,
-      people: h.people, trial: false, date: next, start_min: p.start_min, minutes: q.minutes, hourly_rate: chef.hourly_rate, labor: q.labor, fee: q.fee,
+    insertVisit(db, {id: vid, plan_id: p.id, household_id: h.id, chef_id: chef.id, backup_chef_id: backup?.id || null, tier: p.tier, grocery_mode: p.grocery_mode,
+      people: p.people, trial: false, date: next, start_min: p.start_min, minutes: q.minutes, hourly_rate: rate, labor: q.labor, fee: q.fee,
       reliability_fee: q.reliabilityFee, grocery_deposit: q.groceryDeposit, request_key: `${p.id}:${next}:${vid}`}, now);
     event(db, vid, null, 'booked', 'Scheduled from your plan.', now);
-    if (chef.status !== 'active' || !freeFor(db, chef.id, next, p.start_min, q.minutes, {ignoreVisit: vid})) {
-      const v = db.get('SELECT * FROM visits WHERE id=?', vid);
-      coverVisit(db, v, null, `${chef.name} has no availability that week`, now);
+    if (chef.status !== 'active' || !eligibility({...chef}, need).ok || !freeFor(db, chef.id, next, p.start_min, q.minutes, {ignoreVisit: vid})) {
+      event(db, vid, {id: chef.user_id, name: chef.name}, 'primary_unavailable', `${chef.name} has no availability that week.`, now);
+      bumpStat(db, chef.id, 'gaps');
+      startCoverage(db, db.get('SELECT * FROM visits WHERE id=?', vid), null, `${chef.name} has no availability that week`, now);
+      alertIfPrimaryDrifting(db, p, h, chef, now);
     }
     created++;
-    next = addDays(next, p.cadence === 'biweekly' ? 14 : 7);
+    next = addDays(next, step);
   }
   db.run('UPDATE plans SET next_date=? WHERE id=?', next, p.id);
   return created;
 }
+// Two or more upcoming plan visits without the primary chef: tell the household and ops so "same chef every week" stays true.
+function alertIfPrimaryDrifting(db, p, h, chef, now) {
+  const away = db.all(`SELECT id FROM visits WHERE plan_id=? AND date>=? AND status IN ${ACTIVE_SQL} AND (chef_id IS NULL OR chef_id<>?) ORDER BY date`, p.id, localToday(now), p.chef_id);
+  if (away.length < 2) return;
+  if (db.get(`SELECT 1 FROM issues i JOIN visits v ON v.id=i.visit_id WHERE v.plan_id=? AND i.status='open' AND i.summary LIKE 'Primary chef away%'`, p.id)) return;
+  db.run(`INSERT INTO issues(id,visit_id,kind,status,priority,summary,created_by,created_at) VALUES(?,?,'coverage','open','high',?,?,?)`, id(), away[0].id,
+    `Primary chef away: ${chef.name} can't do ${away.length} upcoming visits for ${h.name}. Talk to the household about keeping or switching their chef.`, 'system', stampOf(now));
+  notify(db, h.user_id, null, `${chef.name} is away for a few weeks`, `${chef.name} can't cook ${away.length} of your upcoming visits. We've arranged backups and will check in about whether to keep or switch your main chef.`, now);
+  notifyOps(db, away[0].id, 'Primary chef away', `${chef.name} can't do ${away.length} upcoming visits for ${h.name}.`, now);
+}
 export function runScheduler(db, now = Date.now()) {
   let created = 0;
   db.tx(() => { for (const p of db.all("SELECT * FROM plans WHERE status='active'")) created += extendPlan(db, p, now); });
-  return {created};
+  const expired = sweepOffers(db, now);
+  purge(db, now);
+  return {created, offers_expired: expired};
+}
+// Housekeeping: expired sessions, login links, rate-limit rows and old read notifications.
+export function purge(db, now = Date.now()) {
+  db.run('DELETE FROM sessions WHERE expires_at<=?', stampOf(now));
+  db.run('DELETE FROM login_tokens WHERE expires_at<=?', stampOf(now));
+  db.run('DELETE FROM rate_limits WHERE expires_at<=?', now);
+  db.run('DELETE FROM notifications WHERE read_at IS NOT NULL AND created_at<?', stampOf(now - 90 * 864e5));
 }
 
 // ---------- Visit access & detail ----------
+const openOfferFor = (db, visitId, chefId) => db.get("SELECT * FROM cover_offers WHERE visit_id=? AND chef_id=? AND status='offered'", visitId, chefId);
 function visitAccess(db, user, v) {
   if (!user) fail('Sign in to continue.', 401);
   if (user.role === 'ops') return 'ops';
@@ -490,7 +699,10 @@ function visitAccess(db, user, v) {
   if (user.role === 'chef') {
     const c = chefFor(db, user);
     if (c && v.chef_id === c.id) return 'chef';
-    if (c && (v.backup_chef_id === c.id || v.original_chef_id === c.id)) return 'briefing';
+    const active = ACTIVE_STATES.includes(v.status);
+    if (c && active && openOfferFor(db, v.id, c.id)) return 'offer';
+    if (c && active && v.backup_chef_id === c.id) return 'briefing';
+    if (c && (v.original_chef_id === c.id || v.backup_chef_id === c.id || db.get('SELECT 1 FROM cover_offers WHERE visit_id=? AND chef_id=?', v.id, c.id))) return 'history';
   }
   fail('You cannot access this visit.', 403);
 }
@@ -498,18 +710,26 @@ export function visitDetail(db, user, visitId, now = Date.now()) {
   const v = db.get('SELECT * FROM visits WHERE id=?', String(visitId)) || fail('Visit not found.', 404);
   const access = visitAccess(db, user, v);
   const h = db.get('SELECT * FROM households WHERE id=?', v.household_id);
-  const chef = v.chef_id ? db.get('SELECT id,name,photo,user_id FROM chefs WHERE id=?', v.chef_id) : null;
+  const chef = v.chef_id ? db.get('SELECT id,name,photo FROM chefs WHERE id=?', v.chef_id) : null;
   const backup = v.backup_chef_id ? db.get('SELECT id,name FROM chefs WHERE id=?', v.backup_chef_id) : null;
   const receipts = db.all('SELECT * FROM receipts WHERE visit_id=? ORDER BY created_at', v.id);
-  const showPrivate = access !== 'briefing' || ACTIVE_STATES.includes(v.status);
-  return {...v, access, chef: chef && {id: chef.id, name: chef.name, photo: chef.photo}, backup,
+  const inner = ['household', 'ops', 'chef'].includes(access);
+  const briefed = inner || access === 'briefing' || access === 'offer';
+  const billable = billableGroceries(v);
+  const myOffer = access === 'offer' ? openOfferFor(db, v.id, chefFor(db, user).id) : null;
+  return {...v, access, chef, backup,
     household: {id: h.id, name: h.name, neighborhood: h.neighborhood, people: h.people, diets: h.diets, allergies: h.allergies,
-      cuisines: h.cuisines, dislikes: h.dislikes, kitchen_notes: showPrivate ? h.kitchen_notes : '',
-      access_notes: showPrivate && access !== 'briefing' ? h.access_notes : '', address: access === 'household' || access === 'ops' || access === 'chef' ? h.address : ''},
-    playbook: playbookOf(db, h.id), receipts, events: db.all('SELECT * FROM events WHERE visit_id=? ORDER BY created_at', v.id),
-    issues: db.all('SELECT * FROM issues WHERE visit_id=? ORDER BY created_at DESC', v.id),
+      cuisines: h.cuisines, dislikes: briefed ? h.dislikes : '', kitchen_notes: briefed ? h.kitchen_notes : '',
+      access_notes: inner ? h.access_notes : '', address: inner ? h.address : ''},
+    playbook: briefed ? playbookOf(db, h.id) : [], receipts,
+    events: access === 'history' ? [] : db.all('SELECT * FROM events WHERE visit_id=? ORDER BY created_at', v.id),
+    issues: inner ? db.all('SELECT * FROM issues WHERE visit_id=? ORDER BY created_at DESC', v.id) : [],
+    offers: access === 'ops' ? db.all('SELECT o.*, c.name chef_name FROM cover_offers o JOIN chefs c ON c.id=o.chef_id WHERE o.visit_id=? ORDER BY o.created_at DESC', v.id) : [],
+    my_offer: myOffer,
     chef_dishes: access === 'chef' ? dishesOf(db, v.chef_id) : [],
-    grocery_true_up: v.grocery_mode === 'chef_shops' && receipts.length ? groceryTrueUp(v.grocery_deposit, v.grocery_actual) : null,
+    grocery_billable: billable,
+    grocery_overage_pending: v.grocery_mode === 'chef_shops' && !v.grocery_approved && v.grocery_actual > v.grocery_cap ? v.grocery_actual - v.grocery_cap : 0,
+    grocery_true_up: v.grocery_mode === 'chef_shops' && receipts.length ? groceryTrueUp(v.grocery_deposit, billable) : null,
     hours_until: hoursUntil(v.date, v.start_min, now), cancellation: ACTIVE_STATES.includes(v.status) ? cancellationCharge(v, now) : null,
     checklist_items: CHECKLIST};
 }
@@ -524,8 +744,13 @@ export function myVisits(db, user, now = Date.now()) {
   if (user.role === 'chef') {
     const c = chefFor(db, user);
     if (!c) return [];
-    return db.all(`SELECT ${cols}, CASE WHEN v.chef_id=? THEN 'assigned' WHEN v.backup_chef_id=? THEN 'backup' ELSE 'history' END relation ${joins}
-      WHERE v.chef_id=? OR (v.backup_chef_id=? AND v.status IN ${ACTIVE_SQL}) OR (v.original_chef_id=? AND v.chef_id IS NOT ?) ORDER BY v.date, v.start_min`, c.id, c.id, c.id, c.id, c.id, c.id);
+    return db.all(`SELECT ${cols}, CASE WHEN v.chef_id=? THEN 'assigned'
+        WHEN EXISTS (SELECT 1 FROM cover_offers o WHERE o.visit_id=v.id AND o.chef_id=? AND o.status='offered') THEN 'offer'
+        WHEN v.backup_chef_id=? AND v.status IN ${ACTIVE_SQL} THEN 'backup' ELSE 'history' END relation,
+        (SELECT expires_at FROM cover_offers o WHERE o.visit_id=v.id AND o.chef_id=? AND o.status='offered') offer_expires_at ${joins}
+      WHERE v.chef_id=? OR (v.backup_chef_id=? AND v.status IN ${ACTIVE_SQL}) OR (v.original_chef_id=? AND v.chef_id IS NOT ?)
+        OR EXISTS (SELECT 1 FROM cover_offers o WHERE o.visit_id=v.id AND o.chef_id=? AND o.status='offered')
+      ORDER BY v.date, v.start_min`, c.id, c.id, c.id, c.id, c.id, c.id, c.id, c.id, c.id);
   }
   return db.all(`SELECT ${cols} ${joins} WHERE v.date>=? ORDER BY v.date, v.start_min LIMIT 200`, addDays(localToday(now), -14));
 }
@@ -541,6 +766,22 @@ function bump(db, v, fields, now) {
   const keys = Object.keys(fields);
   const r = db.run(`UPDATE visits SET ${keys.map(k => k + '=?').join(',')},version=version+1,updated_at=? WHERE id=? AND version=?`, ...keys.map(k => fields[k]), stampOf(now), v.id, v.version);
   if (!r.changes) fail('This visit changed. Refresh and try again.', 409);
+}
+
+// ---------- Safety gate ----------
+// Re-checked at every step of a visit: the household's current allergies against the current allergen tags of the menu
+// dishes, and the cooking chef's allergy training. Data can change after a menu is approved; this catches it.
+function safetyProblems(db, v) {
+  const h = db.get('SELECT * FROM households WHERE id=?', v.household_id);
+  const problems = [];
+  const dishes = (v.menu || []).map(m => db.get('SELECT * FROM dishes WHERE id=?', m.id) || m);
+  for (const c of allergenConflicts(dishes, h.allergies)) problems.push(`${c.dish} contains ${c.allergen}`);
+  if (v.chef_id) {
+    const chef = db.get('SELECT * FROM chefs WHERE id=?', v.chef_id);
+    const missing = h.allergies.filter(a => !chef.allergy_safe.includes(a));
+    if (missing.length) problems.push(`${chef.name} is not set up for ${missing.join(', ')} allergies`);
+  }
+  return problems;
 }
 
 // ---------- Menus ----------
@@ -559,7 +800,7 @@ export function proposeMenu(db, user, visitId, input, now = Date.now()) {
     const menu = dishes.map(d => ({id: d.id, name: d.name, cuisine: d.cuisine, tags: d.tags, allergens: d.allergens}));
     bump(db, v, {menu: j(menu), menu_note: clean(input.note, 400), menu_feedback: '', status: 'menu_proposed'}, now);
     event(db, v.id, user, 'menu_proposed', `Menu proposed: ${menu.map(m => m.name).join(', ')}.`, now);
-    notify(db, db.get('SELECT user_id FROM households WHERE id=?', v.household_id).user_id, v.id, 'Menu ready to approve', `${user.name} proposed ${menu.length} dishes for ${v.date}.`, now);
+    notify(db, h.user_id, v.id, 'Menu ready to approve', `${user.name} proposed ${menu.length} dishes for ${v.date}.`, now);
     return {visit: visitDetail(db, user, v.id, now), warnings};
   });
 }
@@ -570,6 +811,8 @@ export function respondMenu(db, user, visitId, input, now = Date.now()) {
     if (v.status !== 'menu_proposed') fail('There is no menu waiting for approval.', 409);
     const chefUser = db.get('SELECT user_id FROM chefs WHERE id=?', v.chef_id)?.user_id;
     if (input.approve) {
+      const problems = safetyProblems(db, v);
+      if (problems.length) fail(`This menu is no longer safe: ${problems.join('; ')}. Ask your chef for a new one.`, 422);
       bump(db, v, {status: 'menu_approved'}, now);
       event(db, v.id, user, 'menu_approved', 'Menu approved.', now);
       notify(db, chefUser, v.id, 'Menu approved', `${user.name} approved the menu for ${v.date}.`, now);
@@ -584,29 +827,51 @@ export function respondMenu(db, user, visitId, input, now = Date.now()) {
 }
 
 // ---------- Visit progress ----------
+// Shopping can start within 24 hours. With no reply from the household by then, a proposed (allergen-checked) menu
+// may be cooked; with no menu at all, the chef must propose one first. Completion needs the visit to have actually run.
 export function advanceVisit(db, user, visitId, input, now = Date.now()) {
   requireRole(user, 'chef');
+  try { return advanceTx(db, user, visitId, input, now); }
+  catch (e) {
+    if (e.safety) db.tx(() => openIssue(db, e.safety.visitId, 'allergy', 'urgent', e.safety.summary, user.id, now));
+    throw e;
+  }
+}
+function advanceTx(db, user, visitId, input, now) {
   return db.tx(() => {
     const {v} = loadForUpdate(db, user, visitId, input.version, ['chef']);
+    const hours = hoursUntil(v.date, v.start_min, now);
     let next;
-    if (['scheduled', 'menu_proposed'].includes(v.status)) {
-      if (hoursUntil(v.date, v.start_min, now) > MENU_LOCK_HOURS) fail('Get the menu approved first. Within 24 hours of the visit you can cook from the household’s playbook favorites.', 409);
+    if (v.status === 'scheduled') fail(v.menu_feedback ? 'The household asked for menu changes. Send a revised menu first.' : 'Propose a menu first.', 409);
+    else if (['menu_proposed', 'menu_approved'].includes(v.status)) {
+      if (hours > MENU_LOCK_HOURS) fail(v.status === 'menu_proposed' ? 'Get the menu approved first. Within 24 hours of the visit you can go ahead with the menu you proposed.' : 'You can start shopping within 24 hours of the visit.', 409);
       next = v.grocery_mode === 'chef_shops' ? 'shopping' : 'cooking';
-      event(db, v.id, user, 'menu_fallback', 'No approved menu 24 hours ahead; cooking from playbook favorites.', now);
-    } else if (v.status === 'menu_approved') {
-      if (hoursUntil(v.date, v.start_min, now) > MENU_LOCK_HOURS) fail('You can start shopping within 24 hours of the visit.', 409);
-      next = v.grocery_mode === 'chef_shops' ? 'shopping' : 'cooking';
+      if (v.status === 'menu_proposed') event(db, v.id, user, 'menu_fallback', 'No reply from the household 24 hours ahead; cooking the proposed (allergen-checked) menu.', now);
     }
     else if (v.status === 'shopping') next = 'cooking';
     else if (v.status === 'cooking') next = 'completed';
     else fail('This visit cannot move forward.', 409);
+    const problems = safetyProblems(db, v);
+    if (problems.length) {
+      const e = new AppError(`Stopped for safety: ${problems.join('; ')}. Ops has been alerted.`, 422);
+      e.safety = {visitId: v.id, summary: `Safety block for ${user.name}: ${problems.join('; ')}.`};
+      throw e;
+    }
+    const updates = {status: next};
     if (next === 'completed') {
+      if (hours > -Math.min(60, v.minutes / 2) / 60) fail('You can complete the visit once it has been under way for a while.', 409);
       const missing = CHECKLIST.filter(c => !v.checklist[c.id]);
       if (missing.length) fail(`Finish the checklist first: ${missing.map(m => m.label).join('; ')}.`);
       if (v.grocery_mode === 'chef_shops' && !db.get('SELECT 1 FROM receipts WHERE visit_id=?', v.id)) fail('Add your grocery receipt before completing.');
       for (const m of v.menu) db.run('UPDATE dishes SET times_cooked=times_cooked+1 WHERE id=? AND chef_id=?', m.id, v.chef_id);
+      updates.completed_at = stampOf(now);
     }
-    bump(db, v, {status: next}, now);
+    bump(db, v, updates, now);
+    if (next === 'completed') {
+      bumpStat(db, v.chef_id, 'completed');
+      const n = db.get("SELECT COUNT(*) n FROM visits WHERE chef_id=? AND household_id=? AND status='completed'", v.chef_id, v.household_id).n;
+      if (n === 3) bumpStat(db, v.chef_id, 'repeat_households');
+    }
     const words = {shopping: 'Shopping for groceries', cooking: 'Cooking now', completed: 'Visit completed'};
     event(db, v.id, user, next, words[next] + '.', now);
     const hUser = db.get('SELECT user_id FROM households WHERE id=?', v.household_id).user_id;
@@ -624,25 +889,54 @@ export function saveChecklist(db, user, visitId, input, now = Date.now()) {
     return visitDetail(db, user, v.id, now);
   });
 }
+// Receipts: while shopping or cooking, and for 48 hours after completion. Spending above deposit x 1.2 isn't billed
+// until the household approves it.
 export function addReceipt(db, user, visitId, input, now = Date.now()) {
   requireRole(user, 'chef');
   return db.tx(() => {
     const {v} = loadForUpdate(db, user, visitId, null, ['chef']);
     if (v.grocery_mode !== 'chef_shops') fail('This household provides its own groceries.');
-    if (!['shopping', 'cooking', 'completed'].includes(v.status)) fail('Add receipts once you start shopping.', 409);
+    const lateOk = v.status === 'completed' && v.completed_at && now - Date.parse(v.completed_at) <= RECEIPT_WINDOW_HOURS * 3600e3;
+    if (!['shopping', 'cooking'].includes(v.status) && !lateOk) fail(v.status === 'completed' ? `Receipts close ${RECEIPT_WINDOW_HOURS} hours after the visit. Contact support.` : 'Add receipts once you start shopping.', 409);
     const amount = intIn(input.amount, 1, 200000, 'Receipt amount (cents)');
     const store = clean(input.store, 80) || fail('Name the store.');
     db.run('INSERT INTO receipts(id,visit_id,amount,store,created_at) VALUES(?,?,?,?,?)', id(), v.id, amount, store, stampOf(now));
     const total = db.get('SELECT SUM(amount) s FROM receipts WHERE visit_id=?', v.id).s;
     bump(db, v, {grocery_actual: total}, now);
     event(db, v.id, user, 'receipt', `Receipt from ${store}: ${money(amount)}.`, now);
+    if (total > v.grocery_cap && !v.grocery_approved && v.grocery_actual <= v.grocery_cap) {
+      const hUser = db.get('SELECT user_id FROM households WHERE id=?', v.household_id).user_id;
+      notify(db, hUser, v.id, 'Approve extra grocery spend?', `Groceries came to ${money(total)}, above your ${money(v.grocery_cap)} limit. Approve or dispute the extra ${money(total - v.grocery_cap)}.`, now);
+    }
+    return visitDetail(db, user, v.id, now);
+  });
+}
+export function respondGroceries(db, user, visitId, input, now = Date.now()) {
+  requireRole(user, 'household');
+  return db.tx(() => {
+    const {v} = loadForUpdate(db, user, visitId, input.version, ['household']);
+    if (!(v.grocery_actual > v.grocery_cap) || v.grocery_approved) fail('There is no grocery overage to approve.', 409);
+    if (input.approve) {
+      bump(db, v, {grocery_approved: 1}, now);
+      event(db, v.id, user, 'groceries_approved', `Approved groceries of ${money(v.grocery_actual)}.`, now);
+    } else {
+      openIssue(db, v.id, 'other', 'normal', `Household disputes ${money(v.grocery_actual - v.grocery_cap)} of grocery spend above the limit.`, user.id, now);
+      event(db, v.id, user, 'groceries_disputed', 'Grocery overage disputed; ops will review.', now);
+    }
     return visitDetail(db, user, v.id, now);
   });
 }
 
-// ---------- Cancellations and the backup ladder ----------
+// ---------- Cancellations ----------
+function withdrawOffers(db, visitId, now, note = 'This visit no longer needs cover.') {
+  for (const o of db.all("SELECT o.*, c.user_id FROM cover_offers o JOIN chefs c ON c.id=o.chef_id WHERE o.visit_id=? AND o.status='offered'", visitId)) {
+    db.run("UPDATE cover_offers SET status='withdrawn', responded_at=? WHERE id=?", stampOf(now), o.id);
+    notify(db, o.user_id, visitId, 'Cover request closed', note, now);
+  }
+}
 function cancelInternal(db, v, user, reason, charge, now) {
   db.run(`UPDATE visits SET status='cancelled',cancel_labor=?,cancel_reason=?,version=version+1,updated_at=? WHERE id=?`, charge.labor, clean(reason, 200), stampOf(now), v.id);
+  withdrawOffers(db, v.id, now);
   event(db, v.id, user, 'cancelled', `Cancelled: ${reason}. ${charge.policy}`, now);
   if (v.chef_id) notify(db, db.get('SELECT user_id FROM chefs WHERE id=?', v.chef_id)?.user_id, v.id, 'Visit cancelled', `${v.date} at ${clock(v.start_min)} was cancelled.`, now);
 }
@@ -657,73 +951,165 @@ export function cancelVisit(db, user, visitId, input, now = Date.now()) {
   });
 }
 
-// The ladder: 1) named backup, 2) standby chefs, 3) any eligible chef with open work time, 4) offer groceries-only fallback or a full refund.
-export function coverVisit(db, v, actor, reason, now) {
+// ---------- The backup ladder ----------
+// 1) named backup, 2) standby chefs, 3) any eligible chef with open work time. Rungs 1-2 are funded by the reliability
+// plan and only used for visits that have it. Nobody is assigned until they accept; offers expire and roll to the next
+// candidate. Inside LATE_HOURS several chefs are asked at once and the first to accept gets it. With nobody left, the
+// household chooses a full refund or for us to keep looking.
+function openIssue(db, visitId, kind, priority, summary, createdBy, now) {
+  db.run(`INSERT INTO issues(id,visit_id,kind,status,priority,summary,created_by,created_at) VALUES(?,?,?,'open',?,?,?,?)`, id(), visitId, kind, priority, clean(summary, 500), createdBy || 'system', stampOf(now));
+  notifyOps(db, visitId, priority === 'urgent' ? `URGENT: ${kind}` : `New ${kind} issue`, summary, now);
+}
+function triedChefs(db, v) {
+  return new Set([v.original_chef_id, v.chef_id,
+    ...db.all(`SELECT c.id FROM events e JOIN chefs c ON c.user_id=e.actor_id WHERE e.visit_id=? AND e.kind IN ('call_out','primary_unavailable')`, v.id).map(r => r.id),
+    ...db.all(`SELECT chef_id FROM cover_offers WHERE visit_id=? AND status IN ('declined','expired')`, v.id).map(r => r.chef_id)].filter(Boolean));
+}
+function ladderCandidates(db, v) {
   const h = db.get('SELECT * FROM households WHERE id=?', v.household_id);
   const need = needOf(h, {tier: v.tier, grocery_mode: v.grocery_mode});
-  const out = [v.original_chef_id, v.chef_id].filter(Boolean);
-  const candidates = [];
-  if (v.backup_chef_id && !out.includes(v.backup_chef_id)) {
+  const skip = triedChefs(db, v);
+  for (const o of db.all("SELECT chef_id FROM cover_offers WHERE visit_id=? AND status='offered'", v.id)) skip.add(o.chef_id);
+  const reliable = v.reliability_fee > 0, out = [], seen = new Set();
+  const add = (chef, rung) => { if (!seen.has(chef.id)) { seen.add(chef.id); out.push({chef, rung}); } };
+  const free = freeMap(db, v.date, v.start_min, v.minutes, v.id);
+  if (reliable && v.backup_chef_id && !skip.has(v.backup_chef_id) && free.has(v.backup_chef_id)) {
     const b = db.get("SELECT * FROM chefs WHERE id=? AND status='active'", v.backup_chef_id);
-    if (b && eligibility({...b}, need).ok && freeFor(db, b.id, v.date, v.start_min, v.minutes, {allowStandby: true, ignoreVisit: v.id})) candidates.push({chef: b, rung: 'named backup'});
+    if (b && eligibility({...b}, need).ok) add(b, 'named backup');
   }
-  if (!candidates.length) {
-    const ranked = rankChefs(db, need, out);
-    const standby = ranked.find(r => { const blk = freeFor(db, r.chef.id, v.date, v.start_min, v.minutes, {allowStandby: true, ignoreVisit: v.id}); return blk?.kind === 'standby'; });
-    if (standby) candidates.push({chef: standby.chef, rung: 'standby chef'});
-    else {
-      const open = ranked.find(r => freeFor(db, r.chef.id, v.date, v.start_min, v.minutes, {ignoreVisit: v.id}));
-      if (open) candidates.push({chef: open.chef, rung: 'available chef'});
-    }
+  const ranked = rankChefs(db, need, [...skip]);
+  if (reliable) for (const r of ranked) if (free.get(r.chef.id) === 'standby') add(r.chef, 'standby chef');
+  for (const r of ranked) if (free.get(r.chef.id) === 'work') add(r.chef, 'available chef');
+  return out;
+}
+function offerNext(db, v, reason, now) {
+  const hours = hoursUntil(v.date, v.start_min, now);
+  if (hours <= 0) return toFallback(db, v, `${reason}. The visit time has passed`, now);
+  const list = ladderCandidates(db, v);
+  const open = db.get("SELECT COUNT(*) n FROM cover_offers WHERE visit_id=? AND status='offered'", v.id).n;
+  if (!list.length) return open ? {searching: true} : toFallback(db, v, reason, now);
+  const batch = Math.max(0, (hours < LATE_HOURS ? 3 : 1) - open);
+  const minutes = hours < URGENT_HOURS ? 15 : OFFER_MINUTES;
+  const latest = localToUtc(v.date, v.start_min) - 30 * 60000;
+  const expires = Math.max(Math.min(now + minutes * 60000, latest), now + 10 * 60000);
+  const round = (db.get('SELECT MAX(round) r FROM cover_offers WHERE visit_id=?', v.id).r || 0) + 1;
+  const h = db.get('SELECT name FROM households WHERE id=?', v.household_id);
+  for (const {chef, rung} of list.slice(0, batch)) {
+    db.run(`INSERT INTO cover_offers(id,visit_id,chef_id,rung,round,status,expires_at,created_at) VALUES(?,?,?,?,?,'offered',?,?)`, id(), v.id, chef.id, rung, round, stampOf(expires), stampOf(now));
+    notify(db, chef.user_id, v.id, 'Can you cover a visit?', `${h.name}, ${v.date} at ${clock(v.start_min)} (${Math.round(v.minutes / 60)}h). Accept by ${new Date(expires).toLocaleTimeString('en-US', {timeZone: 'America/Los_Angeles', hour: 'numeric', minute: '2-digit'})}.`, now);
+    event(db, v.id, null, 'offer', `Asked ${chef.name} (${rung}) to cover.`, now);
   }
-  const hUser = h.user_id;
-  const issueId = id();
-  if (candidates.length) {
-    const {chef, rung} = candidates[0];
-    const status = v.status === 'menu_approved' ? 'menu_approved' : 'scheduled';
-    db.run(`UPDATE visits SET chef_id=?,status=?,coverage='covered',hourly_rate=hourly_rate,version=version+1,updated_at=? WHERE id=?`, chef.id, status, stampOf(now), v.id);
-    event(db, v.id, actor, 'covered', `${reason}. Covered by ${chef.name} (${rung}).`, now);
-    db.run(`INSERT INTO issues(id,visit_id,kind,status,priority,summary,owner_name,resolution,created_by,created_at,resolved_at) VALUES(?,?,'coverage','resolved','normal',?,'Backup ladder',?,?,?,?)`,
-      issueId, v.id, `${reason}.`, `Covered automatically by ${chef.name} (${rung}).`, actor?.id || 'system', stampOf(now), stampOf(now));
-    notify(db, hUser, v.id, 'Your backup chef is confirmed', `${chef.name} will cook on ${v.date} at ${clock(v.start_min)}. Your playbook${status === 'menu_approved' ? ' and approved menu' : ''} carries over. Price unchanged.`, now);
-    notify(db, chef.user_id, v.id, 'You are covering a visit', `Cover ${h.name} on ${v.date} at ${clock(v.start_min)}. Read their playbook first.`, now);
-    return {covered: true, chef_id: chef.id, rung};
-  }
+  return {searching: true, offered: Math.min(batch, list.length)};
+}
+// Start looking for cover. The visit is unassigned (free to cancel) until a chef accepts.
+function startCoverage(db, v, actor, reason, now) {
+  const hours = hoursUntil(v.date, v.start_min, now);
+  db.run(`UPDATE visits SET chef_id=NULL,status='uncovered',coverage='offered',version=version+1,updated_at=? WHERE id=?`, stampOf(now), v.id);
+  withdrawOffers(db, v.id, now);
+  event(db, v.id, actor, 'uncovered', `${reason}. Looking for a backup chef.`, now);
+  if (hours < URGENT_HOURS) openIssue(db, v.id, 'coverage', 'urgent', `Late change (${Math.max(0, hours).toFixed(1)}h before the visit): ${reason}. Offers are out; call chefs directly.`, actor?.id, now);
+  const hUser = db.get('SELECT user_id FROM households WHERE id=?', v.household_id).user_id;
+  notify(db, hUser, v.id, 'Finding your backup chef', `${reason}. We're asking your pre-briefed backup and standby chefs now and will confirm as soon as one accepts. You won't be charged unless a chef is confirmed.`, now);
+  return offerNext(db, db.get('SELECT * FROM visits WHERE id=?', v.id), reason, now);
+}
+function toFallback(db, v, reason, now) {
+  withdrawOffers(db, v.id, now);
   db.run(`UPDATE visits SET chef_id=NULL,status='uncovered',coverage='fallback_offered',version=version+1,updated_at=? WHERE id=?`, stampOf(now), v.id);
-  event(db, v.id, actor, 'uncovered', `${reason}. No backup chef was free; groceries-only fallback offered.`, now);
-  db.run(`INSERT INTO issues(id,visit_id,kind,status,priority,summary,created_by,created_at) VALUES(?,?,'coverage','open','high',?,?,?)`,
-    issueId, v.id, `${reason}. No chef free on ${v.date} at ${clock(v.start_min)}. Household offered groceries + prepped kit or a full refund.`, actor?.id || 'system', stampOf(now));
-  notify(db, hUser, v.id, 'We couldn’t find a backup chef', `For ${v.date}: choose groceries and a prepped ingredient kit delivered (no labor charge), or a full refund.`, now);
-  notifyOps(db, v.id, 'Uncovered visit', `${h.name} on ${v.date} has no chef.`, now);
+  event(db, v.id, null, 'unfilled', `${reason}. No backup chef accepted.`, now);
+  const h = db.get('SELECT * FROM households WHERE id=?', v.household_id);
+  if (!db.get("SELECT 1 FROM issues WHERE visit_id=? AND kind='coverage' AND status='open'", v.id))
+    openIssue(db, v.id, 'coverage', 'high', `No chef for ${h.name} on ${v.date} at ${clock(v.start_min)}. ${reason}. Household offered a refund or for us to keep looking.`, null, now);
+  notify(db, h.user_id, v.id, 'We couldn’t confirm a backup chef', `For ${v.date}: choose a full refund, or ask us to keep looking. Our team is also calling chefs directly.`, now);
   return {covered: false};
+}
+// Assign a chef to a visit that needs cover (accepted offer or ops). The menu restarts with the new chef's own dishes,
+// the household's price stays the same, and any difference in the chef's rate is recorded as platform-absorbed.
+function assignCover(db, v, chef, rung, actor, now) {
+  const pay = Math.round(chef.hourly_rate * v.minutes / 60);
+  const prior = v.menu?.length ? `Previously planned: ${v.menu.map(m => m.name).join(', ')}. ` : '';
+  db.run(`UPDATE visits SET chef_id=?,status='scheduled',coverage='covered',covered_at=?,covering_rate=?,absorbed=?,menu='[]',menu_feedback='',
+    menu_note=?,version=version+1,updated_at=? WHERE id=?`, chef.id, stampOf(now), chef.hourly_rate, Math.max(0, pay - v.labor),
+    clean(prior + 'Propose your own dishes for this visit.', 400), stampOf(now), v.id);
+  withdrawOffers(db, v.id, now, `${chef.name} is covering this visit. Thanks for checking.`);
+  db.run(`UPDATE issues SET status='resolved',resolution=?,owner_name=?,resolved_at=?,version=version+1 WHERE visit_id=? AND kind='coverage' AND status='open'`,
+    `Covered by ${chef.name} (${rung}).`, actor?.name || 'Backup ladder', stampOf(now), v.id);
+  event(db, v.id, actor, 'covered', `Covered by ${chef.name} (${rung}).`, now);
+  const h = db.get('SELECT * FROM households WHERE id=?', v.household_id);
+  notify(db, h.user_id, v.id, 'Your backup chef is confirmed', `${chef.name} will cook on ${v.date} at ${clock(v.start_min)}. They have your playbook and will send a menu. Price unchanged.`, now);
+  notify(db, chef.user_id, v.id, 'You are covering a visit', `Cover ${h.name} on ${v.date} at ${clock(v.start_min)}. Read their playbook and propose a menu.`, now);
+}
+export function respondOffer(db, user, visitId, input, now = Date.now()) {
+  requireRole(user, 'chef');
+  return db.tx(() => {
+    const c = chefFor(db, user) || fail('Create your profile first.', 404);
+    const v = db.get('SELECT * FROM visits WHERE id=?', String(visitId)) || fail('Visit not found.', 404);
+    const offer = openOfferFor(db, v.id, c.id) || fail('This request is no longer open.', 409);
+    if (Date.parse(offer.expires_at) <= now) { sweepOffers(db, now); fail('This request has expired.', 409); }
+    if (!input.accept) {
+      db.run("UPDATE cover_offers SET status='declined', responded_at=? WHERE id=?", stampOf(now), offer.id);
+      event(db, v.id, user, 'offer_declined', `${c.name} can't cover.`, now);
+      if (!db.get("SELECT 1 FROM cover_offers WHERE visit_id=? AND status='offered'", v.id)) offerNext(db, db.get('SELECT * FROM visits WHERE id=?', v.id), 'Previous backup declined', now);
+      return {accepted: false, visits: myVisits(db, user, now)};
+    }
+    if (v.coverage !== 'offered' || v.chef_id) fail('Another chef already accepted.', 409);
+    const h = db.get('SELECT * FROM households WHERE id=?', v.household_id);
+    if (!eligibility({...c}, needOf(h, {tier: v.tier, grocery_mode: v.grocery_mode})).ok) fail('Your profile no longer fits this household.', 409);
+    if (!freeFor(db, c.id, v.date, v.start_min, v.minutes, {allowStandby: true, ignoreVisit: v.id})) fail('You now have another visit at that time.', 409);
+    db.run("UPDATE cover_offers SET status='accepted', responded_at=? WHERE id=?", stampOf(now), offer.id);
+    assignCover(db, v, c, offer.rung, user, now);
+    return {accepted: true, visit: visitDetail(db, user, v.id, now)};
+  });
+}
+// Expire stale offers and move each affected visit to its next candidates. Runs every minute and before reads that care.
+export function sweepOffers(db, now = Date.now()) {
+  return db.tx(() => {
+    const stale = db.all("SELECT * FROM cover_offers WHERE status='offered' AND expires_at<=?", stampOf(now));
+    for (const o of stale) db.run("UPDATE cover_offers SET status='expired', responded_at=? WHERE id=?", stampOf(now), o.id);
+    const visits = new Set(stale.map(o => o.visit_id));
+    for (const v of db.all(`SELECT * FROM visits WHERE coverage='offered' AND status='uncovered' AND date<=?`, addDays(localToday(now), 1)))
+      if (hoursUntil(v.date, v.start_min, now) <= 0) visits.add(v.id);
+    for (const vid of visits) {
+      const v = db.get('SELECT * FROM visits WHERE id=?', vid);
+      if (v.coverage === 'offered' && !db.get("SELECT 1 FROM cover_offers WHERE visit_id=? AND status='offered'", vid)) offerNext(db, v, 'No reply from the previous backup', now);
+      else if (v.coverage === 'offered' && hoursUntil(v.date, v.start_min, now) <= 0) toFallback(db, v, 'The visit time arrived before a chef accepted', now);
+    }
+    return stale.length;
+  });
 }
 export function callOut(db, user, visitId, input, now = Date.now()) {
   requireRole(user, 'chef');
   return db.tx(() => {
     const {v} = loadForUpdate(db, user, visitId, input.version, ['chef']);
-    if (!['scheduled', 'menu_proposed', 'menu_approved'].includes(v.status)) fail('You can only call out before you start shopping. Contact support for anything later.', 409);
+    if (!['scheduled', 'menu_proposed', 'menu_approved'].includes(v.status)) fail('You can only call out before you start shopping. Report an issue for anything later.', 409);
     const reason = clean(input.reason, 200) || fail('Give a short reason so the backup chef and household understand.');
     event(db, v.id, user, 'call_out', `${user.name} called out: ${reason}`, now);
-    db.run('UPDATE visits SET chef_id=NULL WHERE id=?', v.id);
-    const fresh = db.get('SELECT * FROM visits WHERE id=?', v.id);
-    const result = coverVisit(db, {...fresh, chef_id: v.chef_id}, user, `${user.name} called out`, now);
+    bumpStat(db, v.chef_id, 'call_outs');
+    if (hoursUntil(v.date, v.start_min, now) <= 0) {
+      db.run('UPDATE visits SET chef_id=NULL WHERE id=?', v.id);
+      openIssue(db, v.id, 'coverage', 'urgent', `${user.name} called out after the visit's start time: ${reason}.`, user.id, now);
+      const result = toFallback(db, db.get('SELECT * FROM visits WHERE id=?', v.id), `${user.name} can't make it and the visit has already started`, now);
+      return {result: {...result, late: true}, visits: myVisits(db, user, now)};
+    }
+    const result = startCoverage(db, v, user, `${user.name} called out`, now);
     return {result, visits: myVisits(db, user, now)};
   });
 }
+// With no chef confirmed: a full refund, or keep looking (ops keeps assigning until the visit time).
 export function chooseFallback(db, user, visitId, input, now = Date.now()) {
   requireRole(user, 'household');
   return db.tx(() => {
     const {v} = loadForUpdate(db, user, visitId, input.version, ['household']);
     if (v.coverage !== 'fallback_offered') fail('There is no fallback choice for this visit.', 409);
-    if (input.choice === 'groceries') {
-      bump(db, v, {coverage: 'fallback_accepted', labor: 0, fee: 0, reliability_fee: 0}, now);
-      event(db, v.id, user, 'fallback_accepted', 'Household chose groceries + prepped kit delivery. Labor and fees refunded.', now);
-      notifyOps(db, v.id, 'Fallback accepted', 'Arrange grocery and prep-kit delivery.', now);
-    } else if (input.choice === 'refund') {
+    if (input.choice === 'refund') {
       db.run(`UPDATE visits SET status='cancelled',coverage='refunded',labor=0,fee=0,reliability_fee=0,cancel_labor=0,cancel_reason='No chef available',version=version+1,updated_at=? WHERE id=?`, stampOf(now), v.id);
       event(db, v.id, user, 'refunded', 'Household chose a full refund.', now);
       db.run(`UPDATE issues SET status='resolved',resolution='Full refund issued.',resolved_at=?,version=version+1 WHERE visit_id=? AND kind='coverage' AND status='open'`, stampOf(now), v.id);
-    } else fail('Choose groceries or refund.');
+    } else if (input.choice === 'keep_looking') {
+      bump(db, v, {menu_feedback: v.menu_feedback}, now);
+      event(db, v.id, user, 'keep_looking', 'Household asked us to keep looking for a chef.', now);
+      db.run(`UPDATE issues SET priority='urgent',version=version+1 WHERE visit_id=? AND kind='coverage' AND status='open'`, v.id);
+      notifyOps(db, v.id, 'Household wants a chef', 'They asked us to keep looking. Assign anyone eligible.', now);
+    } else fail('Choose refund or keep looking.');
     return visitDetail(db, user, v.id, now);
   });
 }
@@ -736,10 +1122,83 @@ export function rateVisit(db, user, visitId, input, now = Date.now()) {
     const rating = intIn(input.rating, 1, 5, 'Rating');
     const share = !!input.share_consent;
     bump(db, v, {rating, review: clean(input.review, 500), share_consent: share ? 1 : 0}, now);
-    if (share) for (const m of v.menu) db.run('INSERT INTO posts(id,chef_id,visit_id,dish_id,caption,verified,created_at) VALUES(?,?,?,?,?,1,?)', id(), v.chef_id, v.id, m.id, `${m.name}, cooked for a ${NEIGHBORHOODS[db.get('SELECT neighborhood FROM households WHERE id=?', v.household_id).neighborhood].name} household`, stampOf(now));
-    if (rating >= 4) for (const m of v.menu.slice(0, 2)) db.run('INSERT INTO playbook(id,household_id,kind,text,author_id,author_name,created_at) VALUES(?,?,?,?,?,?,?)', id(), v.household_id, 'favorite', m.name, user.id, user.name, stampOf(now));
+    bumpStat(db, v.chef_id, 'rating_sum', rating); bumpStat(db, v.chef_id, 'rating_n');
+    const hood = NEIGHBORHOODS[db.get('SELECT neighborhood FROM households WHERE id=?', v.household_id).neighborhood].name;
+    // Verified posts only for dishes the rated chef owns and cooked.
+    if (share) for (const m of v.menu) if (db.get('SELECT 1 FROM dishes WHERE id=? AND chef_id=?', m.id, v.chef_id))
+      db.run('INSERT INTO posts(id,chef_id,visit_id,dish_id,caption,verified,created_at) VALUES(?,?,?,?,?,1,?)', id(), v.chef_id, v.id, m.id, `${m.name}, cooked for a ${hood} household`, stampOf(now));
+    if (rating >= 4) for (const m of v.menu.slice(0, 2)) if (!db.get("SELECT 1 FROM playbook WHERE household_id=? AND kind='favorite' AND text=?", v.household_id, m.name))
+      db.run('INSERT INTO playbook(id,household_id,kind,text,author_id,author_name,created_at) VALUES(?,?,?,?,?,?,?)', id(), v.household_id, 'favorite', m.name, user.id, user.name, stampOf(now));
     event(db, v.id, user, 'rated', `Rated ${rating}/5.`, now);
     return visitDetail(db, user, v.id, now);
+  });
+}
+
+// ---------- Re-checks when a profile changes ----------
+// A household's allergies, diets or neighborhood changed: every upcoming visit and plan is checked again.
+function recheckHouseholdVisits(db, h, actor, now) {
+  db.tx(() => {
+    for (const v of db.all(`SELECT * FROM visits WHERE household_id=? AND status IN ${ACTIVE_SQL}`, h.id)) {
+      const need = needOf(h, {tier: v.tier, grocery_mode: v.grocery_mode});
+      const chef = v.chef_id && db.get('SELECT * FROM chefs WHERE id=?', v.chef_id);
+      const problems = safetyProblems(db, v);
+      if (['shopping', 'cooking'].includes(v.status)) {
+        if (problems.length) {
+          openIssue(db, v.id, 'allergy', 'urgent', `Allergies changed during a visit in progress: ${problems.join('; ')}.`, actor.id, now);
+          if (chef) notify(db, chef.user_id, v.id, 'STOP: allergies changed', `${h.name} updated their allergies: ${problems.join('; ')}. Do not serve affected dishes; ops is calling you.`, now);
+        }
+        continue;
+      }
+      if (v.status === 'uncovered') continue; // the ladder always uses the current profile
+      const dishConflicts = allergenConflicts((v.menu || []).map(m => db.get('SELECT * FROM dishes WHERE id=?', m.id) || m), h.allergies);
+      if (dishConflicts.length) db.run(`UPDATE visits SET menu='[]',menu_note='',version=version+1 WHERE id=?`, v.id);
+      if (chef && !eligibility({...chef}, need).ok) {
+        v.menu = dishConflicts.length ? [] : v.menu;
+        event(db, v.id, actor, 'profile_changed', `${h.name}'s needs changed; ${chef.name} isn't set up for them.`, now);
+        notify(db, chef.user_id, v.id, 'Visit moved to another chef', `${h.name} changed their allergies or diet, so this visit needs a chef set up for them.`, now);
+        startCoverage(db, db.get('SELECT * FROM visits WHERE id=?', v.id), actor, `Your allergies or diet changed and ${chef.name} isn't set up for them`, now);
+        continue;
+      }
+      if (problems.length) {
+        db.run(`UPDATE visits SET status='scheduled',menu='[]',menu_feedback=?,version=version+1,updated_at=? WHERE id=?`,
+          clean(`Allergies changed: ${problems.join('; ')}. Please propose a new menu.`, 400), stampOf(now), v.id);
+        event(db, v.id, actor, 'menu_reset', `Menu cleared for safety: ${problems.join('; ')}.`, now);
+        if (chef) notify(db, chef.user_id, v.id, 'New menu needed', `${h.name}'s allergies changed (${problems.join('; ')}). Propose a new menu.`, now);
+      }
+      if (v.backup_chef_id) {
+        const b = db.get('SELECT * FROM chefs WHERE id=?', v.backup_chef_id);
+        if (!eligibility({...b}, need).ok) db.run('UPDATE visits SET backup_chef_id=NULL WHERE id=?', v.id);
+      }
+    }
+    for (const p of db.all("SELECT * FROM plans WHERE household_id=? AND status IN ('active','paused')", h.id)) {
+      const need = needOf(h, {tier: p.tier, grocery_mode: p.grocery_mode});
+      const b = p.backup_chef_id && db.get('SELECT * FROM chefs WHERE id=?', p.backup_chef_id);
+      if (b && !eligibility({...b}, need).ok) db.run('UPDATE plans SET backup_chef_id=NULL,version=version+1 WHERE id=?', p.id);
+      const c = db.get('SELECT * FROM chefs WHERE id=?', p.chef_id);
+      if (!eligibility({...c}, need).ok) notify(db, h.user_id, null, 'Your plan needs a new chef', `${c.name} isn't set up for your updated allergies or diet. Upcoming visits are being covered; choose a new main chef from your matches.`, now);
+    }
+  });
+}
+// A chef narrowed their profile or was deactivated: upcoming visits they can no longer do go down the ladder (counted as gaps).
+function recheckChefVisits(db, chefId, actor, reason, now) {
+  db.tx(() => {
+    const chef = db.get('SELECT * FROM chefs WHERE id=?', chefId);
+    for (const v of db.all(`SELECT * FROM visits WHERE (chef_id=? OR backup_chef_id=?) AND status IN ('scheduled','menu_proposed','menu_approved')`, chefId, chefId)) {
+      const h = db.get('SELECT * FROM households WHERE id=?', v.household_id);
+      const ok = chef.status === 'active' && eligibility({...chef}, needOf(h, {tier: v.tier, grocery_mode: v.grocery_mode})).ok;
+      if (ok) continue;
+      if (v.backup_chef_id === chefId) db.run('UPDATE visits SET backup_chef_id=NULL WHERE id=?', v.id);
+      if (v.chef_id === chefId) {
+        event(db, v.id, {id: chef.user_id, name: chef.name}, 'primary_unavailable', `${reason}.`, now);
+        bumpStat(db, chefId, 'gaps');
+        startCoverage(db, db.get('SELECT * FROM visits WHERE id=?', v.id), actor, reason, now);
+      }
+    }
+    for (const p of db.all("SELECT * FROM plans WHERE backup_chef_id=? AND status IN ('active','paused')", chefId)) {
+      const h = db.get('SELECT * FROM households WHERE id=?', p.household_id);
+      if (!(chef.status === 'active' && eligibility({...chef}, needOf(h, {tier: p.tier, grocery_mode: p.grocery_mode})).ok))
+        db.run('UPDATE plans SET backup_chef_id=NULL,version=version+1 WHERE id=?', p.id);
+    }
   });
 }
 
@@ -763,7 +1222,8 @@ export function feed(db, input = {}) {
   const diet = DIETS.includes(input.diet) ? input.diet : null;
   return db.all(`SELECT p.*, c.name chef_name, c.photo chef_photo, c.home_neighborhood, d.name dish_name, d.cuisine, d.tags
     FROM posts p JOIN chefs c ON c.id=p.chef_id AND c.status='active' LEFT JOIN dishes d ON d.id=p.dish_id
-    ORDER BY p.verified DESC, p.created_at DESC LIMIT 60`).filter(p => (!cuisine || p.cuisine === cuisine) && (!diet || (p.tags || []).includes(diet)));
+    WHERE (? IS NULL OR d.cuisine=?) AND (? IS NULL OR EXISTS (SELECT 1 FROM json_each(d.tags) t WHERE t.value=?))
+    ORDER BY p.verified DESC, p.created_at DESC LIMIT 60`, cuisine, cuisine, diet, diet);
 }
 export function createPost(db, user, input, now = Date.now()) {
   requireRole(user, 'chef');
@@ -778,13 +1238,19 @@ export function createPost(db, user, input, now = Date.now()) {
 // ---------- Operations ----------
 export function opsBoard(db, user, now = Date.now()) {
   requireRole(user, 'ops');
+  sweepOffers(db, now);
   const today = localToday(now);
+  const stats = new Map(db.all('SELECT * FROM chef_stats').map(r => [r.chef_id, r]));
+  const dishCounts = new Map(db.all('SELECT chef_id, COUNT(*) n FROM dishes WHERE active=1 GROUP BY chef_id').map(r => [r.chef_id, r.n]));
   return {
     issues: db.all(`SELECT i.*, v.date, v.start_min, h.name household_name FROM issues i JOIN visits v ON v.id=i.visit_id JOIN households h ON h.id=v.household_id
       WHERE i.status='open' ORDER BY CASE i.priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 ELSE 2 END, i.created_at`),
-    uncovered: db.all(`SELECT v.*, h.name household_name, h.neighborhood FROM visits v JOIN households h ON h.id=v.household_id WHERE v.status='uncovered' ORDER BY v.date, v.start_min`),
+    uncovered: db.all(`SELECT v.*, h.name household_name, h.neighborhood,
+        (SELECT COUNT(*) FROM cover_offers o WHERE o.visit_id=v.id AND o.status='offered') open_offers
+      FROM visits v JOIN households h ON h.id=v.household_id WHERE v.status='uncovered' ORDER BY v.date, v.start_min`),
     today: db.all(`SELECT v.*, h.name household_name, c.name chef_name FROM visits v JOIN households h ON h.id=v.household_id LEFT JOIN chefs c ON c.id=v.chef_id WHERE v.date=? AND v.status!='cancelled' ORDER BY v.start_min`, today),
-    chefs: db.all('SELECT * FROM chefs ORDER BY CASE status WHEN \'pending\' THEN 0 WHEN \'draft\' THEN 1 ELSE 2 END, name').map(c => ({...c, stats: chefStats(db, c.id), dish_count: dishesOf(db, c.id).length})),
+    chefs: db.all("SELECT * FROM chefs ORDER BY CASE WHEN pending_changes<>'{}' THEN 0 WHEN status='pending' THEN 1 WHEN status='draft' THEN 2 ELSE 3 END, name")
+      .map(c => ({...c, stats: publicStats(stats.get(c.id) || STATS0), dish_count: dishCounts.get(c.id) || 0})),
     standby: db.all(`SELECT a.*, c.name chef_name FROM availability a JOIN chefs c ON c.id=a.chef_id WHERE a.kind='standby' AND a.active=1 AND a.date>=? AND a.date<=? ORDER BY a.date, a.start_min`, today, addDays(today, 14)),
     waitlist: db.all('SELECT neighborhood, COUNT(*) n FROM waitlist GROUP BY neighborhood ORDER BY n DESC'),
     metrics: metrics(db, now),
@@ -793,36 +1259,49 @@ export function opsBoard(db, user, now = Date.now()) {
 export function metrics(db, now = Date.now()) {
   const today = localToday(now);
   const callOuts = db.get("SELECT COUNT(*) n FROM events WHERE kind='call_out'").n;
-  const autoCovered = db.get("SELECT COUNT(*) n FROM events WHERE kind='covered'").n;
-  const coverageNeeded = db.get("SELECT COUNT(DISTINCT visit_id) n FROM events WHERE kind IN ('covered','uncovered')").n;
-  const done = db.get("SELECT COUNT(*) n, SUM(fee+reliability_fee) revenue, SUM(labor+fee+reliability_fee) gbv, AVG(rating) rating FROM visits WHERE status='completed'");
-  const firstVisits = db.all(`SELECT household_id, MIN(date) first FROM visits WHERE status IN ('completed') GROUP BY household_id`);
+  const needed = db.get("SELECT COUNT(*) n FROM visits WHERE coverage IN ('covered','fallback_offered','fallback_accepted','refunded')").n;
+  const covered = db.get("SELECT COUNT(*) n FROM visits WHERE coverage='covered'").n;
+  const autoCovered = db.get("SELECT COUNT(DISTINCT visit_id) n FROM cover_offers WHERE status='accepted'").n;
+  const done = db.get("SELECT COUNT(*) n, SUM(fee+reliability_fee-absorbed) revenue, SUM(absorbed) absorbed, SUM(labor+fee+reliability_fee) gbv, AVG(rating) rating FROM visits WHERE status='completed'");
+  const firstVisits = db.all(`SELECT household_id, MIN(date) first FROM visits WHERE status='completed' GROUP BY household_id`);
   const cohort = firstVisits.filter(f => f.first <= addDays(today, -56));
   const retained = cohort.filter(f => db.get(`SELECT 1 FROM visits WHERE household_id=? AND date>=? AND status!='cancelled'`, f.household_id, addDays(today, -7)));
-  const trueUps = db.all("SELECT grocery_deposit, grocery_actual FROM visits WHERE status='completed' AND grocery_mode='chef_shops' AND grocery_actual>0");
+  const trueUps = db.all("SELECT grocery_deposit, grocery_actual, grocery_cap, grocery_approved FROM visits WHERE status='completed' AND grocery_mode='chef_shops' AND grocery_actual>0");
   return {
     active_plans: db.get("SELECT COUNT(*) n FROM plans WHERE status='active'").n,
-    completed_visits: done.n || 0, gross_booking_value: done.gbv || 0, platform_revenue: done.revenue || 0,
+    completed_visits: done.n || 0, gross_booking_value: done.gbv || 0, platform_revenue: done.revenue || 0, absorbed: done.absorbed || 0,
     avg_rating: done.rating ? Number(done.rating) : null,
-    call_outs: callOuts, coverage_events: coverageNeeded, auto_covered: autoCovered,
-    backup_fill_rate: coverageNeeded ? autoCovered / coverageNeeded : null,
+    call_outs: callOuts, coverage_events: needed, auto_covered: autoCovered, covered,
+    backup_fill_rate: needed ? covered / needed : null,
+    open_offers: db.get("SELECT COUNT(*) n FROM cover_offers WHERE status='offered'").n,
     fallbacks: db.get("SELECT COUNT(*) n FROM visits WHERE coverage IN ('fallback_offered','fallback_accepted','refunded')").n,
     week8_cohort: cohort.length, week8_retained: retained.length, week8_retention: cohort.length ? retained.length / cohort.length : null,
-    grocery_owed: trueUps.reduce((s, r) => s + Math.max(0, groceryTrueUp(r.grocery_deposit, r.grocery_actual)), 0),
-    grocery_refunds: trueUps.reduce((s, r) => s + Math.max(0, -groceryTrueUp(r.grocery_deposit, r.grocery_actual)), 0),
+    grocery_owed: trueUps.reduce((s, r) => s + Math.max(0, groceryTrueUp(r.grocery_deposit, billableGroceries(r))), 0),
+    grocery_refunds: trueUps.reduce((s, r) => s + Math.max(0, -groceryTrueUp(r.grocery_deposit, billableGroceries(r))), 0),
   };
 }
+// Ops vetting. Activation needs a clear background check, a passed tasting and a food handler card.
+// approve_changes / reject_changes settle what an active chef asked to add (areas, services, diets, allergy training).
 export function vetChef(db, user, chefId, input, now = Date.now()) {
   requireRole(user, 'ops');
-  const c = db.get('SELECT * FROM chefs WHERE id=?', String(chefId)) || fail('Chef not found.', 404);
-  const bg = ['pending', 'clear', 'failed'].includes(input.background_check) ? input.background_check : c.background_check;
-  const tasting = input.tasting_passed != null ? (input.tasting_passed ? 1 : 0) : c.tasting_passed;
-  const food = input.food_handler != null ? (input.food_handler ? 1 : 0) : c.food_handler;
-  let status = ['active', 'paused', 'pending'].includes(input.status) ? input.status : c.status;
-  if (status === 'active' && !(bg === 'clear' && tasting && food)) fail('Activate only after the background check clears, the tasting passes, and the food handler card is on file.');
-  db.run('UPDATE chefs SET background_check=?,tasting_passed=?,food_handler=?,status=?,version=version+1,updated_at=? WHERE id=?', bg, tasting, food, status, stampOf(now), c.id);
-  if (status !== c.status) notify(db, c.user_id, null, status === 'active' ? 'You are live' : `Profile ${status}`, status === 'active' ? 'Households in your neighborhoods can now book you.' : 'Your profile status changed.', now);
-  return opsBoard(db, user, now);
+  return db.tx(() => {
+    const c = db.get('SELECT * FROM chefs WHERE id=?', String(chefId)) || fail('Chef not found.', 404);
+    const bg = ['pending', 'clear', 'failed'].includes(input.background_check) ? input.background_check : c.background_check;
+    const tasting = input.tasting_passed != null ? (input.tasting_passed ? 1 : 0) : c.tasting_passed;
+    const food = input.food_handler != null ? (input.food_handler ? 1 : 0) : c.food_handler;
+    let status = ['active', 'paused', 'pending'].includes(input.status) ? input.status : c.status;
+    if (status === 'active' && !(bg === 'clear' && tasting && food)) fail('Activate only after the background check clears, the tasting passes, and the food handler card is on file.');
+    const fields = {neighborhoods: c.neighborhoods, tiers: c.tiers, diets: c.diets, allergy_safe: c.allergy_safe};
+    let pending = c.pending_changes || {};
+    if (input.approve_changes) { for (const k of Object.keys(fields)) fields[k] = [...new Set([...fields[k], ...(pending[k] || [])])]; pending = {}; }
+    else if (input.reject_changes) pending = {};
+    db.run('UPDATE chefs SET background_check=?,tasting_passed=?,food_handler=?,status=?,neighborhoods=?,tiers=?,diets=?,allergy_safe=?,pending_changes=?,version=version+1,updated_at=? WHERE id=?',
+      bg, tasting, food, status, j(fields.neighborhoods), j(fields.tiers), j(fields.diets), j(fields.allergy_safe), JSON.stringify(pending), stampOf(now), c.id);
+    if (status !== c.status) notify(db, c.user_id, null, status === 'active' ? 'You are live' : `Profile ${status}`, status === 'active' ? 'Households in your neighborhoods can now book you.' : 'Your profile status changed.', now);
+    if (input.approve_changes || input.reject_changes) notify(db, c.user_id, null, input.approve_changes ? 'Profile changes approved' : 'Profile changes not approved', input.approve_changes ? 'Your new areas, services or training are live.' : 'Ops did not approve your requested changes. Reply in support for details.', now);
+    if (status !== 'active' && c.status === 'active') recheckChefVisits(db, c.id, user, `${c.name} is no longer active`, now);
+    return opsBoard(db, user, now);
+  });
 }
 export function assignChef(db, user, visitId, input, now = Date.now()) {
   requireRole(user, 'ops');
@@ -830,19 +1309,13 @@ export function assignChef(db, user, visitId, input, now = Date.now()) {
     const v = db.get('SELECT * FROM visits WHERE id=?', String(visitId)) || fail('Visit not found.', 404);
     if (!['uncovered', 'scheduled', 'menu_proposed', 'menu_approved'].includes(v.status)) fail('This visit cannot be reassigned.', 409);
     const chef = activeChef(db, input.chef_id);
+    if (chef.id === v.chef_id) fail(`${chef.name} is already assigned.`, 409);
     const h = db.get('SELECT * FROM households WHERE id=?', v.household_id);
     const el = eligibility({...chef}, needOf(h, {tier: v.tier, grocery_mode: v.grocery_mode}));
     if (!el.ok) fail(`${chef.name} is not a fit: ${el.reasons.join('; ')}.`);
     if (!freeFor(db, chef.id, v.date, v.start_min, v.minutes, {allowStandby: true, ignoreVisit: v.id})) fail(`${chef.name} isn't free then.`, 409);
-    db.run(`UPDATE visits SET chef_id=?,status=?,coverage=CASE WHEN coverage='none' THEN 'none' ELSE 'covered' END,labor=CASE WHEN coverage='fallback_accepted' THEN 0 ELSE labor END,version=version+1,updated_at=? WHERE id=?`,
-      chef.id, v.status === 'uncovered' ? 'scheduled' : v.status, stampOf(now), v.id);
-    if (v.status === 'uncovered' && v.coverage === 'fallback_offered') {
-      db.run(`UPDATE visits SET coverage='covered' WHERE id=?`, v.id);
-      db.run(`UPDATE issues SET status='resolved',resolution=?,owner_name=?,resolved_at=?,version=version+1 WHERE visit_id=? AND kind='coverage' AND status='open'`, `Assigned ${chef.name} manually.`, user.name, stampOf(now), v.id);
-    }
-    event(db, v.id, user, 'assigned', `${user.name} assigned ${chef.name}.`, now);
-    notify(db, chef.user_id, v.id, 'New visit assigned', `${h.name} on ${v.date} at ${clock(v.start_min)}.`, now);
-    notify(db, h.user_id, v.id, 'Chef confirmed', `${chef.name} will cook on ${v.date}.`, now);
+    if (v.chef_id) notify(db, db.get('SELECT user_id FROM chefs WHERE id=?', v.chef_id).user_id, v.id, 'Visit reassigned', `${h.name} on ${v.date} was reassigned by ops.`, now);
+    assignCover(db, v, chef, 'assigned by ops', user, now);
     return visitDetail(db, user, v.id, now);
   });
 }
@@ -850,10 +1323,10 @@ export function eligibleFor(db, user, visitId) {
   requireRole(user, 'ops');
   const v = db.get('SELECT * FROM visits WHERE id=?', String(visitId)) || fail('Visit not found.', 404);
   const h = db.get('SELECT * FROM households WHERE id=?', v.household_id);
-  return rankChefs(db, needOf(h, {tier: v.tier, grocery_mode: v.grocery_mode}), [v.original_chef_id]).map(r => ({
-    id: r.chef.id, name: r.chef.name, score: r.score,
-    free: !!freeFor(db, r.chef.id, v.date, v.start_min, v.minutes, {allowStandby: true, ignoreVisit: v.id}),
-  }));
+  const free = freeMap(db, v.date, v.start_min, v.minutes, v.id);
+  return rankChefs(db, needOf(h, {tier: v.tier, grocery_mode: v.grocery_mode}), [v.chef_id])
+    .map(r => ({id: r.chef.id, name: r.chef.name, score: r.score, free: free.has(r.chef.id), standby: free.get(r.chef.id) === 'standby'}))
+    .sort((a, b) => b.free - a.free || b.score - a.score);
 }
 export function resolveIssue(db, user, issueId, input, now = Date.now()) {
   requireRole(user, 'ops');
@@ -863,13 +1336,9 @@ export function resolveIssue(db, user, issueId, input, now = Date.now()) {
     if (i.status !== 'open') fail('This issue is already resolved.', 409);
     const resolution = clean(input.resolution, 400) || fail('Write what was done.');
     db.run(`UPDATE issues SET status='resolved',resolution=?,owner_name=?,resolved_at=?,version=version+1 WHERE id=?`, resolution, user.name, stampOf(now), i.id);
-    const v = db.get('SELECT * FROM visits WHERE id=?', i.visit_id);
-    if (i.kind === 'coverage' && v.coverage === 'fallback_accepted' && v.status === 'uncovered') {
-      db.run(`UPDATE visits SET status='completed',version=version+1,updated_at=? WHERE id=?`, stampOf(now), v.id);
-      event(db, v.id, user, 'fallback_delivered', 'Groceries and prepped kit delivered.', now);
-    }
     event(db, i.visit_id, user, 'issue_resolved', `Issue resolved: ${resolution}`, now);
-    notify(db, db.get('SELECT user_id FROM households WHERE id=?', v.household_id).user_id, v.id, 'Issue resolved', resolution, now);
+    const v = db.get('SELECT household_id FROM visits WHERE id=?', i.visit_id);
+    notify(db, db.get('SELECT user_id FROM households WHERE id=?', v.household_id).user_id, i.visit_id, 'Issue resolved', resolution, now);
     return opsBoard(db, user, now);
   });
 }

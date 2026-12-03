@@ -108,10 +108,10 @@ export function seed(db, now = Date.now()) {
       const q = quote({tier: h.tier, groceryMode: 'chef_shops', people: h.people, hourlyRate: chef.rate, reliability: true});
       const vid = id(), date = addDays(today, offset);
       const menu = dishIdx.map(i => { const d = db.get('SELECT * FROM dishes WHERE id=?', chef.dishIds[i]); return {id: d.id, name: d.name, cuisine: d.cuisine, tags: d.tags, allergens: d.allergens}; });
-      db.run(`INSERT INTO visits(id,household_id,chef_id,original_chef_id,tier,grocery_mode,people,date,start_min,minutes,status,hourly_rate,labor,fee,reliability_fee,grocery_deposit,grocery_actual,menu,checklist,rating,review,share_consent,request_key,created_at,updated_at)
-        VALUES(?,?,?,?,?,?,?,?,?,?,'completed',?,?,?,?,?,?,?,?,?,?,1,?,?,?)`, vid, h.row.id, chef.id, chef.id, h.tier, 'chef_shops', h.people, date, 600, q.minutes,
+      db.run(`INSERT INTO visits(id,household_id,chef_id,original_chef_id,tier,grocery_mode,people,date,start_min,minutes,status,hourly_rate,labor,fee,reliability_fee,grocery_deposit,grocery_actual,menu,checklist,rating,review,share_consent,request_key,created_at,updated_at,grocery_cap,completed_at)
+        VALUES(?,?,?,?,?,?,?,?,?,?,'completed',?,?,?,?,?,?,?,?,?,?,1,?,?,?,?,?)`, vid, h.row.id, chef.id, chef.id, h.tier, 'chef_shops', h.people, date, 600, q.minutes,
         chef.rate, q.labor, q.fee, q.reliabilityFee, q.groceryDeposit, q.groceryDeposit - 800, j(menu), JSON.stringify({allergens: true, labeled: true, stored: true, kitchen: true}),
-        rating, rating === 5 ? 'Fridge was full and everything was labeled. Kids loved it.' : 'Solid week, a bit salty.', 'seed:' + vid, t, t);
+        rating, rating === 5 ? 'Fridge was full and everything was labeled. Kids loved it.' : 'Solid week, a bit salty.', 'seed:' + vid, t, t, Math.round(q.groceryDeposit * 1.2), new Date(now + offset * 864e5).toISOString());
       db.run('INSERT INTO receipts(id,visit_id,amount,store,created_at) VALUES(?,?,?,?,?)', id(), vid, q.groceryDeposit - 800, 'Rainbow Grocery', t);
       db.run("INSERT INTO events(id,visit_id,actor_id,actor_name,kind,message,created_at) VALUES(?,?,?,?,'completed','Visit completed.',?)", id(), vid, chef.user.id, chef.name, t);
       for (const m of menu) {
@@ -124,6 +124,7 @@ export function seed(db, now = Date.now()) {
     db.run('INSERT INTO playbook(id,household_id,kind,text,author_id,author_name,created_at) VALUES(?,?,?,?,?,?,?)', id(), households[0].row.id, 'note', 'Pack lunches in the glass containers on the top shelf.', maya.user.id, maya.name, t);
   });
 
+  S.recomputeStats(db);
   // A live weekly plan for the Park-Rivera family: Maya cooks Tuesdays, Marcus is the named backup.
   const marcus = chefs[5];
   const firstTuesday = nextWeekday(addDays(today, 2), 2);
@@ -141,10 +142,11 @@ export function seed(db, now = Date.now()) {
     const vid = id();
     const menu = [1, 2].map(i => { const d = db.get('SELECT * FROM dishes WHERE id=?', hana.dishIds[i]); return {id: d.id, name: d.name, cuisine: d.cuisine, tags: d.tags, allergens: d.allergens}; });
     db.run('INSERT OR IGNORE INTO availability(id,chef_id,date,start_min,end_min,kind) VALUES(?,?,?,?,?,?)', id(), hana.id, soonDate, 0, 1440, 'work');
-    db.run(`INSERT INTO visits(id,household_id,chef_id,original_chef_id,backup_chef_id,tier,grocery_mode,people,trial,date,start_min,minutes,status,hourly_rate,labor,fee,reliability_fee,grocery_deposit,menu,checklist,request_key,created_at,updated_at)
-      VALUES(?,?,?,?,?,?,?,?,1,?,?,?,'menu_approved',?,?,?,?,?,?,'{}',?,?,?)`, vid, chen.row.id, hana.id, hana.id, maya.id, 'meal_prep_dinner', 'chef_shops', chen.people,
-      soonDate, soonMin, q.minutes, hana.rate, q.labor, q.fee, q.reliabilityFee, q.groceryDeposit, j(menu), 'seed-soon', t, t);
+    db.run(`INSERT INTO visits(id,household_id,chef_id,original_chef_id,backup_chef_id,tier,grocery_mode,people,trial,date,start_min,minutes,status,hourly_rate,labor,fee,reliability_fee,grocery_deposit,grocery_cap,menu,checklist,request_key,created_at,updated_at)
+      VALUES(?,?,?,?,?,?,?,?,1,?,?,?,'menu_approved',?,?,?,?,?,?,?,'{}',?,?,?)`, vid, chen.row.id, hana.id, hana.id, maya.id, 'meal_prep_dinner', 'chef_shops', chen.people,
+      soonDate, soonMin, q.minutes, hana.rate, q.labor, q.fee, q.reliabilityFee, q.groceryDeposit, Math.round(q.groceryDeposit * 1.2), j(menu), 'seed-soon', t, t);
     db.run("INSERT INTO events(id,visit_id,actor_id,actor_name,kind,message,created_at) VALUES(?,?,?,?,'menu_approved','Menu approved.',?)", id(), vid, chen.user.id, chen.person, t);
   });
+  S.recomputeStats(db);
   return true;
 }

@@ -4,11 +4,15 @@
   "private": true,
   "description": "Tidy Chef: recurring personal chefs with a guaranteed backup. Private pilot.",
   "type": "module",
-  "engines": {"node": ">=22.13.0"},
+  "engines": {
+    "node": ">=22.13.0"
+  },
   "scripts": {
     "start": "node --no-warnings=ExperimentalWarning server/index.mjs",
     "reset": "RESET=1 node --no-warnings=ExperimentalWarning server/index.mjs",
     "test": "node --no-warnings=ExperimentalWarning --test tests/*.test.mjs",
-    "check": "node --check public/app.mjs && node --check public/domain.mjs && node --check server/services.mjs && node --check server/app.mjs"
+    "check": "node --check public/app.mjs && node --check public/domain.mjs && node --check server/services.mjs && node --check server/app.mjs && node --check server/db.mjs",
+    "start:live": "DEMO=0 node --no-warnings=ExperimentalWarning server/index.mjs",
+    "bench": "node --no-warnings=ExperimentalWarning bench/matching.mjs"
   }
 }

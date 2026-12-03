@@ -8,7 +8,7 @@ const NOW = Date.parse('2027-03-01T20:00:00Z');
 let server, base, db;
 before(async () => {
   db = openDb(':memory:'); seed(db, NOW);
-  server = createApp(db, {now: () => NOW, limitPerMinute: 1000});
+  server = createApp(db, {now: () => NOW, limitPerMinute: 1000, demo: true});
   await new Promise(r => server.listen(0, '127.0.0.1', r));
   base = `http://127.0.0.1:${server.address().port}`;
 });
@@ -76,7 +76,7 @@ test('sign-out ends the session', async () => {
 });
 
 test('rate limiting returns 429 when a user floods writes', async () => {
-  const limited = createApp(db, {now: () => NOW, limitPerMinute: 3});
+  const limited = createApp(db, {now: () => NOW, limitPerMinute: 3, demo: true});
   await new Promise(r => limited.listen(0, '127.0.0.1', r));
   const url = `http://127.0.0.1:${limited.address().port}`;
   const id = db.get("SELECT id FROM users WHERE email='aisha.tom@example.com'").id;
@@ -87,4 +87,45 @@ test('rate limiting returns 429 when a user floods writes', async () => {
   limited.close();
   assert.deepEqual(codes.slice(0, 3), [200, 200, 200]);
   assert.equal(codes[4], 429);
+});
+
+test('a malformed URL gets 400 and the server keeps serving', async () => {
+  assert.equal((await fetch(base + '/%E0%A4%A')).status, 400);
+  assert.equal((await call('/api/bootstrap')).status, 200);
+});
+
+test('an unparseable Origin header is rejected as cross-site, not a 500', async () => {
+  const r = await call('/api/session', {method: 'POST', body: {}, headers: {Origin: 'null'}});
+  assert.equal(r.status, 403);
+});
+
+test('static files are compressed and cacheable', async () => {
+  const r = await fetch(base + '/app.mjs', {headers: {'Accept-Encoding': 'br'}});
+  assert.equal(r.headers.get('content-encoding'), 'br');
+  const etag = r.headers.get('etag');
+  assert.equal((await fetch(base + '/app.mjs', {headers: {'If-None-Match': etag}})).status, 304);
+});
+
+test('outside demo mode there is no account picker; sign-in is by one-time email link', async () => {
+  const mail = [];
+  const app = createApp(db, {now: () => NOW, mailer: (to, subject, text) => mail.push({to, text})});
+  await new Promise(r => app.listen(0, '127.0.0.1', r));
+  const url = `http://127.0.0.1:${app.address().port}`;
+  const post = (path, body) => fetch(url + path, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
+  try {
+    assert.ok([401, 404].includes((await fetch(url + '/api/accounts')).status));
+    const ops = db.get("SELECT id FROM users WHERE role='ops'").id;
+    const forged = await post('/api/session', {user_id: ops});
+    assert.ok([401, 404].includes(forged.status));
+    assert.equal(forged.headers.get('set-cookie'), null);
+    const unknown = await (await post('/api/auth/link', {email: 'nobody@example.com'})).json();
+    const known = await (await post('/api/auth/link', {email: 'chen@example.com'})).json();
+    assert.deepEqual(unknown, known, 'same response whether or not the email exists');
+    assert.equal(mail.length, 1);
+    const token = mail[0].text.match(/#login\/([\w-]+)/)[1];
+    const v = await post('/api/auth/verify', {token});
+    assert.equal(v.status, 200);
+    assert.equal((await v.json()).user.email, 'chen@example.com');
+    assert.equal((await post('/api/auth/verify', {token})).status, 401, 'links work once');
+  } finally { app.close(); }
 });
