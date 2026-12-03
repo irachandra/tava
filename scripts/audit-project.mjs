@@ -15,7 +15,7 @@ const roots=[
 const pkg=JSON.parse(readFileSync('package.json','utf8'));
 for(const command of Object.values(pkg.scripts))for(const match of command.matchAll(/\b(scripts\/[\w./-]+\.(?:mjs|sh))\b/g))roots.push(match[1]);
 for(const file of readdirSync('tests').filter(f=>f.endsWith('.mjs')))roots.push('tests/'+file);
-const skip=new Set(['node_modules','dist','.git','.vinext','.wrangler','.sites-runtime','.next','drizzle','next-env.d.ts']);
+const skip=new Set(['chef','node_modules','dist','.git','.vinext','.wrangler','.sites-runtime','.next','drizzle','next-env.d.ts']);
 const files=[];
 function walk(dir){for(const item of readdirSync(dir,{withFileTypes:true})){if(skip.has(item.name))continue;const file=path.posix.join(dir,item.name);if(item.isDirectory())walk(file);else if(/\.(?:mjs|js|mts|ts|tsx|sh)$/.test(file))files.push(file.replace(/^\.\//,''));}}
 walk('.');

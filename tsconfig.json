@@ -38,6 +38,7 @@
     "**/*.mts"
   ],
   "exclude": [
+    "chef",
     "node_modules",
     "dist",
     ".vinext",
