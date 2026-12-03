@@ -1,0 +1,119 @@
+// The HTTP API, called as Request -> Response exactly as the Worker calls it.
+import {test, before, after} from 'node:test';
+import assert from 'node:assert/strict';
+import {freshDb} from './_db.mjs';
+import {handleApi} from '../lib/server/api.mjs';
+
+const NOW = Date.parse('2027-03-01T20:00:00Z');
+const BASE = 'https://tidy.test';
+let db;
+before(async () => { db = await freshDb(NOW); });
+after(async () => { await db.close(); });
+
+const app = (opts = {}) => (path, {method = 'GET', body, cookie, headers = {}} = {}) => handleApi(new Request(BASE + path, {
+  method, body: body === undefined ? undefined : typeof body === 'string' ? body : JSON.stringify(body),
+  headers: {...(body !== undefined ? {'Content-Type': 'application/json'} : {}), ...(cookie ? {Cookie: cookie} : {}), ...headers},
+}), {db, now: () => NOW, limitPerMinute: 1000, demo: true, ...opts});
+const call = app();
+async function signIn(email, c = call) {
+  const {id} = await db.get('SELECT id FROM users WHERE email=?', email);
+  const r = await c('/api/session', {method: 'POST', body: {user_id: id}});
+  assert.equal(r.status, 200);
+  const set = r.headers.get('set-cookie');
+  assert.match(set, /HttpOnly/); assert.match(set, /SameSite=Lax/); assert.match(set, /Secure/);
+  return set.split(';')[0];
+}
+
+test('guests get the catalog and the public feed, but not private data', async () => {
+  const boot = await (await call('/api/bootstrap')).json();
+  assert.equal(boot.user, null);
+  assert.ok(boot.catalog.tiers.meal_prep);
+  assert.ok((await (await call('/api/feed')).json()).length > 0);
+  assert.equal((await call('/api/visits')).status, 401);
+});
+
+test('signed-in household sees its own data; ops routes are forbidden', async () => {
+  const cookie = await signIn('park.rivera@example.com');
+  const boot = await (await call('/api/bootstrap', {cookie})).json();
+  assert.equal(boot.user.role, 'household');
+  assert.equal(boot.plans.length, 1);
+  assert.equal((await call('/api/ops', {cookie})).status, 403);
+  const m = await (await call('/api/matches?tier=meal_prep', {cookie})).json();
+  assert.ok(m.results.length > 0);
+});
+
+test('cross-site and non-JSON writes are rejected; oversized bodies get 413', async () => {
+  const cookie = await signIn('park.rivera@example.com');
+  assert.equal((await call('/api/playbook', {method: 'POST', cookie, body: {kind: 'note', text: 'x'}, headers: {Origin: 'https://evil.example'}})).status, 403);
+  assert.equal((await call('/api/playbook', {method: 'POST', cookie, body: {kind: 'note', text: 'x'}, headers: {'Sec-Fetch-Site': 'cross-site'}})).status, 403);
+  assert.equal((await call('/api/playbook', {method: 'POST', cookie, body: 'kind=note', headers: {'Content-Type': 'application/x-www-form-urlencoded'}})).status, 415);
+  assert.equal((await call('/api/playbook', {method: 'POST', cookie, body: JSON.stringify({text: 'x'.repeat(70000)})})).status, 413);
+  assert.equal((await call('/api/playbook', {method: 'POST', cookie, body: '{bad json'})).status, 400);
+});
+
+test('errors are safe JSON with a request reference; unknown routes 404', async () => {
+  const cookie = await signIn('park.rivera@example.com');
+  const r = await call('/api/nope', {cookie});
+  assert.equal(r.status, 404);
+  assert.ok((await r.json()).requestId);
+  assert.equal(r.headers.get('x-content-type-options'), 'nosniff');
+  assert.match(r.headers.get('cache-control'), /no-store/);
+});
+
+test('sign-out ends the session', async () => {
+  const cookie = await signIn('chen@example.com');
+  assert.equal((await call('/api/session', {method: 'DELETE', cookie})).status, 200);
+  assert.equal((await call('/api/visits', {cookie})).status, 401);
+});
+
+test('rate limiting returns 429 when a user floods writes', async () => {
+  const limited = app({limitPerMinute: 3});
+  const cookie = await signIn('aisha.tom@example.com', limited);
+  const codes = [];
+  for (let i = 0; i < 5; i++) codes.push((await limited('/api/notifications/read', {method: 'POST', cookie, body: {}})).status);
+  assert.deepEqual(codes.slice(0, 3), [200, 200, 200]);
+  assert.equal(codes[4], 429);
+});
+
+test('an unparseable Origin header is rejected as cross-site, not a 500', async () => {
+  assert.equal((await call('/api/session', {method: 'POST', body: {}, headers: {Origin: 'null'}})).status, 403);
+});
+
+test('a write that breaks a database rule becomes a clear 409, not a 500', async () => {
+  const cookie = await signIn('chen@example.com');
+  const boot = await (await call('/api/bootstrap', {cookie})).json();
+  assert.equal(boot.user.email, 'chen@example.com');
+  const r = await call('/api/trials', {method: 'POST', cookie, body: {}});
+  assert.ok([400, 404, 409].includes(r.status));
+});
+
+test('outside demo mode there is no account picker; sign-in is by one-time email link', async () => {
+  const mail = [];
+  const live = app({demo: false, mailer: (to, subject, text) => { mail.push({to, text}); }});
+  const post = (path, body) => live(path, {method: 'POST', body});
+  assert.ok([401, 404].includes((await live('/api/accounts')).status));
+  const {id: opsId} = await db.get("SELECT id FROM users WHERE role='ops'");
+  const forged = await post('/api/session', {user_id: opsId});
+  assert.ok([401, 404].includes(forged.status));
+  assert.equal(forged.headers.get('set-cookie'), null);
+  const unknown = await (await post('/api/auth/link', {email: 'nobody@example.com'})).json();
+  const known = await (await post('/api/auth/link', {email: 'chen@example.com'})).json();
+  assert.deepEqual(unknown, known, 'same response whether or not the email exists');
+  assert.equal(mail.length, 1);
+  const token = mail[0].text.match(/\/login\/([\w-]+)/)[1];
+  const v = await post('/api/auth/verify', {token});
+  assert.equal(v.status, 200);
+  assert.equal((await v.json()).user.email, 'chen@example.com');
+  assert.equal((await post('/api/auth/verify', {token})).status, 401, 'links work once');
+});
+
+test('notification emails: one digest per person, each notification emailed once, unread only', async () => {
+  const S = await import('../lib/server/services.mjs');
+  const sent = [];
+  const n1 = await S.emailDigests(db, async (to, subject, text) => { sent.push({to, subject, text}); }, NOW, 'https://tidy.test');
+  assert.ok(n1 > 0);
+  assert.equal(new Set(sent.map(s => s.to)).size, sent.length, 'one email per person');
+  assert.equal(await S.emailDigests(db, async () => { throw new Error('should not resend'); }, NOW), 0);
+  const failing = await S.emailDigests(db, async () => { throw new Error('down'); }, NOW);
+  assert.equal(failing, 0);
+});

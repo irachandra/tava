@@ -1,0 +1,134 @@
+'use client';
+// Client plumbing: API calls, app-wide state (bootstrap data, toast, modal), formatting helpers.
+import {createContext, useCallback, useContext, useEffect, useRef, useState} from 'react';
+import {useRouter} from 'next/navigation';
+import {NEIGHBORHOODS} from '../lib/domain.mjs';
+
+
+export class ApiError extends Error { status: number; constructor(m: string, s: number) { super(m); this.status = s; } }
+export async function api(path: string, {method = 'GET', body}: {method?: string, body?: any} = {}): Promise<any> {
+  const r = await fetch('/api/' + path, {method, headers: body ? {'Content-Type': 'application/json'} : {}, body: body ? JSON.stringify(body) : undefined});
+  const v: any = await r.json().catch(() => ({error: 'Unexpected response. Please try again.'}));
+  if (!r.ok) throw new ApiError(v.error || 'Please try again.', r.status);
+  return v;
+}
+
+// ---------- Formatting ----------
+export const dateLabel = (d: string) => new Date(d + 'T12:00:00').toLocaleDateString('en-US', {weekday: 'short', month: 'short', day: 'numeric'});
+export const longDate = (d: string) => new Date(d + 'T12:00:00').toLocaleDateString('en-US', {weekday: 'long', month: 'long', day: 'numeric'});
+export const initials = (n: string) => String(n || '?').replace(/[^\p{L}\s]/gu, '').split(/\s+/).filter(Boolean).map(p => p[0]).slice(0, 2).join('').toUpperCase() || '?';
+export const hood = (k: string) => (NEIGHBORHOODS as any)[k]?.name || k;
+export const firstName = (n: string) => String(n || '').split(' ')[0];
+export const uid = () => (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random());
+export const timeToMin = (t: string) => { const [h, m] = String(t || '').split(':').map(Number); return h * 60 + (m || 0); };
+export const dollarsToCents = (v: any) => Math.round(Number(String(v).replace(/[$,]/g, '')) * 100);
+export const timeOf = (iso: string) => new Date(iso).toLocaleTimeString('en-US', {hour: 'numeric', minute: '2-digit'});
+export const plural = (n: number, w: string, ws = w + 's') => `${n} ${n === 1 ? w : ws}`;
+
+// Reads a form into a plain object. Checkbox groups (same name, several boxes) become arrays.
+export function formData(form: HTMLFormElement) {
+  const out: any = {};
+  for (const el of Array.from(form.elements) as any[]) {
+    if (!el.name || el.disabled || el.tagName === 'BUTTON') continue;
+    if (el.type === 'checkbox') {
+      const group = form.querySelectorAll(`input[type=checkbox][name="${CSS.escape(el.name)}"]`);
+      if (group.length > 1) { out[el.name] ||= []; if (el.checked && el.value) out[el.name].push(el.value); }
+      else out[el.name] = el.checked;
+    } else if (el.type === 'radio') { if (el.checked) out[el.name] = el.value; }
+    else out[el.name] = el.value;
+  }
+  return out;
+}
+
+// ---------- App state ----------
+type Modal = {title: string, body: React.ReactNode, submit?: (f: any) => Promise<any>, submitLabel?: string, danger?: boolean, wide?: boolean} | null;
+type Ctx = {
+  boot: any, refresh: () => Promise<any>, toast: (m: string, kind?: 'info' | 'error') => void,
+  modal: Modal, openModal: (m: Modal) => void, closeModal: () => void,
+  run: <T>(fn: () => Promise<T>, ok?: string) => Promise<T>, go: (path: string, message?: string) => Promise<void>,
+  cache: any,
+};
+const AppCtx = createContext<Ctx>(null as any);
+export const useApp = () => useContext(AppCtx);
+
+export function AppProvider({children}: {children: React.ReactNode}) {
+  const router = useRouter();
+  const [boot, setBoot] = useState<any>(null);
+  const [toastState, setToast] = useState<{message: string, kind: string, n: number} | null>(null);
+  const [modal, setModal] = useState<Modal>(null);
+  const [modalError, setModalError] = useState('');
+  const cache = useRef<any>({}).current;
+  const timer = useRef<any>(null);
+
+  const refresh = useCallback(async () => { const b = await api('bootstrap'); setBoot(b); return b; }, []);
+  useEffect(() => { refresh().catch(e => setBoot({error: e.message})); }, [refresh]);
+
+  const toast = useCallback((message: string, kind: 'info' | 'error' = 'info') => {
+    setToast(t => ({message, kind, n: (t?.n || 0) + 1}));
+    clearTimeout(timer.current); timer.current = setTimeout(() => setToast(null), 5000);
+  }, []);
+  const openModal = useCallback((m: Modal) => { setModalError(''); setModal(m); }, []);
+  const closeModal = useCallback(() => { setModal(null); setModalError(''); }, []);
+  const modalOpen = useRef(false); modalOpen.current = !!modal;
+
+  const run = useCallback(async <T,>(fn: () => Promise<T>, ok?: string): Promise<T> => {
+    try { const r = await fn(); if (ok) toast(ok); return r; }
+    catch (e: any) {
+      if (modalOpen.current) setModalError(e.message); else toast(e.message, 'error');
+      if (e.status === 401) await refresh().catch(() => {});
+      throw e;
+    }
+  }, [toast, refresh]);
+  const go = useCallback(async (path: string, message?: string) => {
+    await refresh(); if (message) toast(message);
+    router.push(path);
+  }, [refresh, toast, router]);
+
+  return <AppCtx.Provider value={{boot, refresh, toast, modal, openModal, closeModal, run, go, cache}}>
+    {children}
+    <ModalHost modal={modal} error={modalError} close={closeModal} />
+    <div className="toast" role="status" aria-live="polite" data-kind={toastState?.kind} data-visible={!!toastState} key={toastState?.n}>{toastState?.message}</div>
+  </AppCtx.Provider>;
+}
+
+function ModalHost({modal, error, close}: {modal: Modal, error: string, close: () => void}) {
+  const ref = useRef<HTMLDialogElement>(null);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    const d = ref.current; if (!d) return;
+    if (modal && !d.open) d.showModal();
+    if (!modal && d.open) d.close();
+  }, [modal]);
+  return <dialog ref={ref} className={'sheet' + (modal?.wide ? ' sheet--wide' : '')} aria-labelledby="sheet-title" onClose={() => modal && close()}
+    onClick={e => { if (e.target === ref.current) close(); }}>
+    {modal && <form onSubmit={async e => {
+      e.preventDefault();
+      if (!modal.submit) return close();
+      setBusy(true);
+      try { await modal.submit(formData(e.currentTarget)); } catch { /* shown inside the sheet */ } finally { setBusy(false); }
+    }}>
+      <div className="sheet__head"><h2 id="sheet-title" className="t-title">{modal.title}</h2>
+        <button type="button" className="icon-btn" aria-label="Close" onClick={close}>×</button></div>
+      <div className="sheet__body">{error && <div className="tc-alert" role="alert"><div><strong>That didn't work</strong><p>{error}</p></div></div>}{modal.body}</div>
+      <div className="sheet__foot">
+        <button type="button" className="tc-btn tc-btn--secondary" onClick={close}>{modal.submit ? 'Cancel' : 'Close'}</button>
+        {modal.submit && <button className={'tc-btn ' + (modal.danger ? 'tc-btn--danger' : 'tc-btn--primary')} disabled={busy}>{busy ? 'Working…' : modal.submitLabel || 'Save'}</button>}
+      </div>
+    </form>}
+  </dialog>;
+}
+
+// Loads data for a view; re-runs when deps change. Returns [data, error, reload].
+export function useLoad<T = any>(fn: () => Promise<T>, deps: any[]): [T | null, string, () => void] {
+  const [data, setData] = useState<T | null>(null);
+  const [error, setError] = useState('');
+  const [n, setN] = useState(0);
+  useEffect(() => {
+    let live = true;
+    setError('');
+    fn().then(d => { if (live) setData(d); }, e => { if (live) setError(e.message); });
+    return () => { live = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [...deps, n]);
+  return [data, error, () => setN(x => x + 1)];
+}

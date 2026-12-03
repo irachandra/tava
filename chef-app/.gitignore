@@ -1,0 +1,9 @@
+node_modules/
+dist/
+.vinext/
+.wrangler/
+data/
+.dev.vars
+*.tsbuildinfo
+next-env.d.ts
+.next/

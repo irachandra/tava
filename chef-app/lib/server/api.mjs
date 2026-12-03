@@ -1,0 +1,164 @@
+// HTTP API as a plain Request -> Response function: routing, sessions, sign-in links, same-origin
+// protection, body and rate limits. Runs unchanged on Cloudflare Workers and in Node tests.
+import * as S from './services.mjs';
+import {AppError, fail} from '../domain.mjs';
+
+const MAX_BODY = 64 * 1024;
+export const COOKIE = 'tc_session';
+const JSON_HEADERS = {'Content-Type': 'application/json', 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff'};
+
+async function readBody(req) {
+  const len = Number(req.headers.get('content-length') || 0);
+  if (len > MAX_BODY) fail('Request is too large.', 413);
+  const text = await req.text();
+  if (text.length > MAX_BODY) fail('Request is too large.', 413);
+  if (!text) return {};
+  try { const v = JSON.parse(text); return v && typeof v === 'object' && !Array.isArray(v) ? v : {}; }
+  catch { fail('Send valid JSON.', 400); }
+}
+const cookieOf = req => {
+  for (const part of (req.headers.get('cookie') || '').split(';')) {
+    const [k, v] = part.trim().split('=');
+    if (k === COOKIE && v) return v;
+  }
+  return null;
+};
+const hostOf = origin => { try { return new URL(origin).host; } catch { return null; } };
+
+// Sends the sign-in email through Resend's HTTP API when a key is set; otherwise logs it (local dev).
+export function resendMailer(env) {
+  return async (to, subject, text) => {
+    if (!env.RESEND_API_KEY) { console.log(`[mail to ${to}] ${subject}\n${text}`); return; }
+    const r = await fetch('https://api.resend.com/emails', {
+      method: 'POST', headers: {Authorization: `Bearer ${env.RESEND_API_KEY}`, 'Content-Type': 'application/json'},
+      body: JSON.stringify({from: env.EMAIL_FROM, to, subject, text}),
+    });
+    if (!r.ok) console.error(JSON.stringify({event: 'email_failed', status: r.status}));
+  };
+}
+
+// opts: db, now(), demo, mailer(to, subject, text), secureCookie, ip, limitPerMinute
+export async function handleApi(req, opts) {
+  const {db, now = () => Date.now(), demo = false, secureCookie = true, ip = 'unknown', limitPerMinute = 120,
+    mailer = (to, subject, text) => console.log(`[mail to ${to}] ${subject}\n${text}`)} = opts;
+  const requestId = crypto.randomUUID().slice(0, 8);
+  const setCookies = [];
+  const cookie = (token, maxAge) => `${COOKIE}=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}${secureCookie ? '; Secure' : ''}`;
+  const startSession = s => { setCookies.push(cookie(s.token, 1209600)); return s.user; };
+  const respond = (status, value) => {
+    const headers = new Headers({...JSON_HEADERS, 'X-Request-ID': requestId});
+    for (const c of setCookies) headers.append('Set-Cookie', c);
+    return new Response(JSON.stringify(value ?? null), {status, headers});
+  };
+  try {
+    const url = new URL(req.url);
+    const m = req.method;
+    if (!['GET', 'HEAD'].includes(m)) {
+      const origin = req.headers.get('origin');
+      if (origin && hostOf(origin) !== url.host) fail('Cross-site requests are not allowed.', 403);
+      if (req.headers.get('sec-fetch-site') === 'cross-site') fail('Cross-site requests are not allowed.', 403);
+      if (!(req.headers.get('content-type') || '').includes('application/json') && m !== 'DELETE') fail('Send JSON.', 415);
+    }
+    const token = cookieOf(req);
+    const t = now();
+    const user = await S.sessionUser(db, token, t);
+    const parts = url.pathname.replace(/^\/api\/?/, '').split('/').filter(Boolean), [, b, c] = parts;
+    const q = Object.fromEntries(url.searchParams);
+    const body = m === 'GET' || m === 'HEAD' ? {} : await readBody(req);
+    const route = `${m === 'HEAD' ? 'GET' : m} /${parts.map((p, i) => i && /^[0-9a-f-]{20,}$/i.test(p) ? ':id' : p).join('/')}`;
+    // Awaited rather than deferred: the email is the whole point of the request, and Resend answers in ~100ms.
+    const sendLink = async login => {
+      if (!login) return null;
+      const link = `${url.origin}/login/${login.token}`;
+      await mailer(login.user.email, 'Your Tidy sign-in link', `Sign in to Tidy: ${link}\nThis link works once and expires in ${S.LOGIN_MINUTES} minutes.`);
+      return link;
+    };
+    if (!user && m !== 'GET' && m !== 'HEAD') await S.hit(db, 'ip:' + ip, 30, 60000, t);
+
+    const value = await (async () => {
+      switch (route) {
+        case 'GET /health': return {ok: true};
+        case 'GET /bootstrap': return {...await S.bootstrap(db, user, t), demo};
+        case 'GET /feed': return S.feed(db, q);
+        case 'GET /chefs/:id': return S.publicChef(db, b);
+        case 'POST /auth/link': {
+          await S.hit(db, 'email:' + String(body.email || '').toLowerCase(), 5, 10 * 60000, t);
+          const link = await sendLink(await S.requestLogin(db, body.email, t));
+          return {ok: true, ...(demo && link ? {link} : {})};
+        }
+        case 'POST /auth/verify': {
+          const u = startSession(await S.verifyLogin(db, body.token, t));
+          if (token) await S.signOut(db, token);
+          return S.bootstrap(db, u, t);
+        }
+        case 'POST /accounts': {
+          const u = await S.createAccount(db, body, t);
+          if (demo) return S.bootstrap(db, startSession(await S.signIn(db, u.id, t)), t);
+          await sendLink(await S.requestLogin(db, u.email, t));
+          return {ok: true, check_email: true};
+        }
+        case 'DELETE /session': await S.signOut(db, token); setCookies.push(cookie('', 0)); return {ok: true};
+      }
+      if (demo) switch (route) {
+        case 'GET /accounts': return S.demoAccounts(db);
+        case 'POST /session': {
+          const u = startSession(await S.signIn(db, body.user_id, t));
+          if (token) await S.signOut(db, token);
+          return S.bootstrap(db, u, t);
+        }
+      }
+      if (!user) fail('Sign in to continue.', 401);
+      if (m !== 'GET' && m !== 'HEAD') await S.hit(db, 'user:' + user.id, limitPerMinute, 60000, t);
+      switch (route) {
+        case 'GET /notifications': return S.notifications(db, user);
+        case 'POST /notifications/read': return S.markNotificationsRead(db, user, t);
+        case 'GET /household': return S.myHousehold(db, user);
+        case 'PUT /household': return S.saveHousehold(db, user, body, t);
+        case 'POST /playbook': return S.addPlaybookEntry(db, user, body, t);
+        case 'DELETE /playbook/:id': return S.removePlaybookEntry(db, user, b, t);
+        case 'GET /matches': return S.matches(db, user, q, t);
+        case 'POST /quote': return S.quoteFor(db, user, body);
+        case 'POST /trials': return S.bookTrial(db, user, body, t);
+        case 'GET /plans': return S.myPlans(db, user, t);
+        case 'POST /plans': return S.startPlan(db, user, body, t);
+        case 'POST /plans/:id/backup': return S.setBackup(db, user, b, body, t);
+        case 'POST /plans/:id/pause': case 'POST /plans/:id/resume': case 'POST /plans/:id/end': return S.changePlan(db, user, b, c, t);
+        case 'GET /visits': return S.myVisits(db, user, t);
+        case 'GET /visits/:id': return S.visitDetail(db, user, b, t);
+        case 'POST /visits/:id/menu': return S.proposeMenu(db, user, b, body, t);
+        case 'POST /visits/:id/menu-response': return S.respondMenu(db, user, b, body, t);
+        case 'POST /visits/:id/advance': return S.advanceVisit(db, user, b, body, t);
+        case 'POST /visits/:id/checklist': return S.saveChecklist(db, user, b, body, t);
+        case 'POST /visits/:id/receipts': return S.addReceipt(db, user, b, body, t);
+        case 'POST /visits/:id/groceries': return S.respondGroceries(db, user, b, body, t);
+        case 'POST /visits/:id/cancel': return S.cancelVisit(db, user, b, body, t);
+        case 'POST /visits/:id/call-out': return S.callOut(db, user, b, body, t);
+        case 'POST /visits/:id/offer': return S.respondOffer(db, user, b, body, t);
+        case 'POST /visits/:id/fallback': return S.chooseFallback(db, user, b, body, t);
+        case 'POST /visits/:id/rate': return S.rateVisit(db, user, b, body, t);
+        case 'POST /visits/:id/issues': return S.reportIssue(db, user, b, body, t);
+        case 'GET /chef': return S.myChef(db, user);
+        case 'PUT /chef': return S.saveChef(db, user, body, t);
+        case 'POST /chef/submit': return S.submitChef(db, user);
+        case 'POST /dishes': return S.addDish(db, user, body, t);
+        case 'DELETE /dishes/:id': return S.removeDish(db, user, b);
+        case 'GET /availability': return S.myAvailability(db, user, t);
+        case 'POST /availability': return S.addAvailability(db, user, body, t);
+        case 'DELETE /availability/:id': return S.removeAvailability(db, user, b, t);
+        case 'POST /posts': return S.createPost(db, user, body, t);
+        case 'GET /ops': return S.opsBoard(db, user, t);
+        case 'POST /ops/chefs/:id': return S.vetChef(db, user, c ?? b, body, t);
+        case 'GET /ops/visits/:id/eligible': return S.eligibleFor(db, user, c);
+        case 'POST /ops/visits/:id/assign': return S.assignChef(db, user, c, body, t);
+        case 'POST /ops/issues/:id/resolve': return S.resolveIssue(db, user, c, body, t);
+        case 'POST /ops/scheduler': if (user.role !== 'ops') fail('Not allowed.', 403); return S.runScheduler(db, t);
+      }
+      fail('Not found.', 404);
+    })();
+    return respond(200, value);
+  } catch (e) {
+    const status = e instanceof AppError ? e.status : 500;
+    if (status === 500) console.error(JSON.stringify({event: 'api_error', requestId, message: String(e?.message || e), stack: e?.stack}));
+    return respond(status, {error: status === 500 ? 'Something went wrong on our side.' : e.message, requestId});
+  }
+}

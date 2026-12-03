@@ -38,7 +38,7 @@
     "**/*.mts"
   ],
   "exclude": [
-    "chef",
+    "chef-app",
     "node_modules",
     "dist",
     ".vinext",

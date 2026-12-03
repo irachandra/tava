@@ -1,0 +1,109 @@
+'use client';
+import Link from './AppLink';
+import {usePathname, useRouter} from 'next/navigation';
+import {useEffect} from 'react';
+import {Bell} from 'lucide-react';
+import {AppProvider, useApp, api, timeOf, dateLabel} from './lib';
+import {Avatar, Button, Empty, Loading} from './ui';
+import {Landing, LoginLink} from './views/Guest';
+import {HouseholdHome, Match, Playbook} from './views/Household';
+import {ChefHome, Availability, ChefProfile} from './views/Chef';
+import {OpsHome} from './views/Ops';
+import {Feed, PublicChef} from './views/Feed';
+import {Visit} from './views/Visit';
+
+const NAV: Record<string, [string, string][]> = {
+  household: [['/', 'My kitchen'], ['/match', 'Find a chef'], ['/playbook', 'Playbook'], ['/feed', 'Feed']],
+  chef: [['/', 'Schedule'], ['/availability', 'Availability'], ['/profile', 'Profile'], ['/feed', 'Feed']],
+  ops: [['/', 'Operations'], ['/feed', 'Feed']],
+  guest: [['/', 'Welcome'], ['/feed', 'Feed']],
+};
+
+// The provider and header live in the root layout, so they persist across navigations: state, the toast and
+// bootstrap data survive route changes and only the page body re-renders.
+export function AppShell({children}: {children: React.ReactNode}) {
+  return <AppProvider><Shell>{children}</Shell></AppProvider>;
+}
+
+// The page body for the current URL.
+export default function RouteView() {
+  const {boot} = useApp();
+  const path = usePathname() || '/';
+  if (!boot) return <Loading />;
+  if (boot.error) return <Empty title="We couldn't load Tidy">{boot.error}</Empty>;
+  return <Route path={path} role={boot.user?.role || 'guest'} />;
+}
+
+function Shell({children}: {children: React.ReactNode}) {
+  const {boot} = useApp();
+  const path = usePathname() || '/';
+  const role = boot?.user?.role || 'guest';
+  useEffect(() => { window.scrollTo(0, 0); }, [path]);
+  return <>
+    <a className="sr-only" href="#main">Skip to content</a>
+    <header className="topbar"><div className="topbar__in">
+      <Link prefetch={false} href="/" className="logo" aria-label="Tidy home"><img src="/brand/tidy-chef-logo.svg" alt="Tidy chef" width={120} height={30} /></Link>
+      <nav className="nav" aria-label="Main">{NAV[role].map(([href, label]) =>
+        <Link prefetch={false} key={href} href={href} aria-current={(href === '/' ? path === '/' : path.startsWith(href)) ? 'page' : undefined}>{label}</Link>)}</nav>
+      {boot && !boot.error && <Account />}
+    </div></header>
+    <main id="main" className="page">{children}</main>
+  </>;
+}
+
+function Route({path, role}: {path: string, role: string}) {
+  const [, a = '', b = ''] = path.split('/');
+  if (a === 'login') return <LoginLink token={b} />;
+  if (a === 'feed') return <Feed />;
+  if (a === 'chef' && b) return <PublicChef id={b} />;
+  if (a === 'visit' && b) return role === 'guest' ? <SignInFirst /> : <Visit id={b} />;
+  const views: Record<string, Record<string, () => React.ReactNode>> = {
+    guest: {'': () => <Landing />},
+    household: {'': () => <HouseholdHome />, match: () => <Match />, playbook: () => <Playbook />},
+    chef: {'': () => <ChefHome />, availability: () => <Availability />, profile: () => <ChefProfile />},
+    ops: {'': () => <OpsHome />},
+  };
+  const view = views[role][a];
+  if (view) return <>{view()}</>;
+  return role === 'guest' ? <SignInFirst /> : <Empty title="Page not found" action={<Link prefetch={false} className="tc-btn tc-btn--secondary" href="/">Go home</Link>} />;
+}
+
+function SignInFirst() {
+  return <Empty title="Sign in to see this" action={<Link prefetch={false} className="tc-btn tc-btn--primary" href="/">Sign in</Link>}>Visits and plans are private to your household and your chef.</Empty>;
+}
+
+function Account() {
+  const {boot, openModal, closeModal, refresh, run, toast} = useApp();
+  const router = useRouter();
+  const u = boot.user;
+  if (!u) return null;
+  const notifications = async () => {
+    const list = await run(() => api('notifications'));
+    openModal({title: 'Notifications', body: list.length ? <div>{list.map((n: any) => <div key={n.id} className={'notif' + (n.read_at ? '' : ' unread')}>
+      <strong>{n.title}</strong><p>{n.body}</p>
+      <span className="muted" style={{fontSize: 13}}>{dateLabel(n.created_at.slice(0, 10))}, {timeOf(n.created_at)}{n.visit_id && <> · <Link prefetch={false} href={`/visit/${n.visit_id}`} onClick={closeModal}>Open visit</Link></>}</span>
+    </div>)}</div> : <p className="muted">Nothing yet.</p>});
+    await api('notifications/read', {method: 'POST', body: {}}).catch(() => {});
+    refresh();
+  };
+  const menu = async () => {
+    const accounts = boot.demo ? await api('accounts').catch(() => []) : [];
+    const switchTo = async (id: string) => { await run(() => api('session', {method: 'POST', body: {user_id: id}})); closeModal(); await refresh(); router.push('/'); };
+    openModal({title: u.name, body: <div className="stack">
+      <p className="muted">{({household: 'Household', chef: 'Chef', ops: 'Operations'} as any)[u.role]} · {u.email}</p>
+      {boot.demo && <DemoAccounts accounts={accounts} onPick={switchTo} />}
+      <Button kind="secondary" onClick={async () => { await api('session', {method: 'DELETE'}); closeModal(); await refresh(); toast('Signed out.'); router.push('/'); }}>Sign out</Button>
+    </div>});
+  };
+  return <div className="account">
+    <button className="icon-btn" aria-label={`Notifications${boot.unread ? `, ${boot.unread} unread` : ''}`} onClick={notifications}>
+      <Bell className="tc-icon" aria-hidden="true" />{boot.unread > 0 && <span className="count">{boot.unread}</span>}</button>
+    <button className="me" aria-label="Account" onClick={menu}><Avatar name={u.name} size={36} ring={false} /></button>
+  </div>;
+}
+
+export function DemoAccounts({accounts, onPick}: {accounts: any[], onPick: (id: string) => void}) {
+  const groups: [string, string][] = [['household', 'Households'], ['chef', 'Chefs'], ['ops', 'Operations']];
+  return <div className="demo-accounts">{groups.map(([r, label]) => <div key={r}><h3>{label}</h3><div className="row">
+    {accounts.filter(a => a.role === r).map(a => <Button key={a.id} small onClick={() => onPick(a.id)}>{a.name}</Button>)}</div></div>)}</div>;
+}

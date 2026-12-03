@@ -2,7 +2,7 @@
 
 A private, operator-first pilot for businesses coordinating existing household clients and helpers across cleaning, in-home meal preparation, laundry and household resets. Tidy is a working name.
 
-This repository also contains **Tidy Chef** in [`chef/`](chef/README.md): recurring personal chefs with a guaranteed backup, for San Francisco. It is self-contained (Node 22, built-in SQLite, no dependencies) and runs with `cd chef && npm start`.
+This repository also contains **Tidy Chef** in [`chef-app/`](chef-app/README.md): recurring personal chefs with a pre-briefed backup, for San Francisco. It is a separate app (Next.js on Cloudflare Workers, Postgres via Hyperdrive) with its own `package.json`; see [`chef-app/DEPLOY.md`](chef-app/DEPLOY.md) to run it locally or deploy it on free tiers.
 
 [PRODUCT.md](PRODUCT.md) describes the buyer, pivot, workflows and business hypotheses. [OPERATIONS.md](OPERATIONS.md) covers delivery, support and recovery.
 
