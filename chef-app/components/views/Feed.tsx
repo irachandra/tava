@@ -1,10 +1,10 @@
 'use client';
 import Link from '../AppLink';
-import {useState} from 'react';
+import {useEffect, useState} from 'react';
 import {Check, ChevronLeft} from 'lucide-react';
 import {TIERS, CUISINES, DIETS, money, quote} from '../../lib/domain.mjs';
-import {api, hood, plural, useApp, useLoad, rememberReturn} from '../lib';
-import {Allergen, Avatar, Card, Empty, Field, LinkButton, Loading, PriceLine, Stars, TrustBadges} from '../ui';
+import {api, hood, plural, useApp, useLoad, rememberReturn, track} from '../lib';
+import {Allergen, Avatar, Card, Empty, Field, LinkButton, Loading, PriceLine, ReviewQuote, Stars, TrustBadges} from '../ui';
 import {lastBrowseUrl} from './Guest';
 
 const tile = (s: string) => 'tile-' + ([...String(s)].reduce((a, ch) => a + ch.charCodeAt(0), 0) % 6);
@@ -22,7 +22,7 @@ export function Feed() {
       </div></div>
     {error ? <Empty title="Couldn't load the feed">{error}</Empty> : !posts ? <Loading /> : !posts.length ? <Empty title="Nothing here yet">Try another filter.</Empty> :
       <div className="feed">{posts.map((p: any) => <article key={p.id} className="card post">
-        <div className={'post__tile ' + tile(p.dish_name || p.caption)}>{p.verified ? <span className="tc-badge" style={{position: 'absolute', top: 12, left: 12}}><Check className="tc-icon-sm" aria-hidden="true" />Verified visit</span> : null}
+        <div className={'post__tile ' + tile(p.dish_name || p.caption) + (p.photo ? ' post__tile--photo' : '')}>{p.photo && <img className="post__img" src={p.photo} alt={p.dish_name || 'Dish photo'} loading="lazy" />}{p.verified ? <span className="tc-badge" style={{position: 'absolute', top: 12, left: 12}}><Check className="tc-icon-sm" aria-hidden="true" />Verified visit</span> : null}
           <div><h2 className="post__title">{p.dish_name || 'From the kitchen'}</h2><span style={{fontSize: 13, opacity: .85}}>{p.cuisine || ''}</span></div></div>
         <div className="post__body"><p style={{margin: 0}}>{p.caption}</p>
           <Link prefetch={false} href={`/chef/${p.chef_id}`} style={{fontWeight: 650}}>{p.chef_name} · {hood(p.home_neighborhood)}</Link></div></article>)}</div>}
@@ -32,18 +32,19 @@ export function Feed() {
 export function PublicChef({id}: {id: string}) {
   const {boot} = useApp();
   const [c, error] = useLoad(() => api('chefs/' + id), [id]);
+  useEffect(() => { track('chef_profile_view', {chef_id: id}); }, [id]);
   if (error) return <Empty page title="Chef not found">{error}</Empty>;
   if (!c) return <Loading />;
   const mainTier = c.tiers.includes('meal_prep') ? 'meal_prep' : c.tiers[0];
   const book = <div className="chef-book">
     {mainTier && <PriceLine q={quote({tier: mainTier, groceryMode: 'chef_shops', people: 2, hourlyRate: c.hourly_rate, reliability: true})} note={`for 2, ${(TIERS as any)[mainTier].name.toLowerCase()}`} />}
     {boot.user?.role === 'household' && <LinkButton href={`/match?chef=${c.id}`} kind="primary">See times and book</LinkButton>}
-    {!boot.user && <div className="row"><Link prefetch={false} href="/signin?new=1" className="tc-btn tc-btn--primary" onClick={() => rememberReturn(`/match?chef=${c.id}`)}>Book a trial visit</Link><span className="muted" style={{fontSize: 14}}>Free account. You approve the menu first.</span></div>}
+    {!boot.user && <div className="row"><Link prefetch={false} href={`/start?chef=${c.id}`} className="tc-btn tc-btn--primary" onClick={() => rememberReturn(`/match?chef=${c.id}`)}>Book a trial visit</Link><span className="muted" style={{fontSize: 14}}>Check you're a fit and see times first. No account needed until you book.</span></div>}
   </div>;
   return <>
     <Link prefetch={false} href={lastBrowseUrl()} className="back"><ChevronLeft className="tc-icon-sm" aria-hidden="true" />All chefs</Link>
     <div className="cols">
-      <Card><div className="row" style={{gap: 16}}><Avatar name={c.name} size={64} ring={false} />
+      <Card><div className="row" style={{gap: 16}}><Avatar name={c.name} size={72} ring={false} photo={c.photo} />
         <div><h1 className="t-display">{c.name}</h1><p className="muted" style={{margin: 0}}>{money(c.hourly_rate)}/hr · {c.neighborhoods.map(hood).join(', ')}</p></div></div>
         {book}
         <p className="t-body" style={{margin: '16px 0'}}>{c.bio}</p>
@@ -57,8 +58,14 @@ export function PublicChef({id}: {id: string}) {
         {c.allergy_safe.length > 0 && <><div className="field__label" style={{marginTop: 12}}>Trained for allergy-safe kitchens</div><div className="row" style={{marginTop: 6}}>{c.allergy_safe.map((d: string) => <Allergen key={d} name={d} state="safe" />)}</div></>}
 
       </Card>
-      <Card><h2 className="section-title">Dishes</h2><ul className="list list--flush">{c.dishes.map((d: any) => <li key={d.id}><strong>{d.name}</strong> {d.times_cooked > 0 && <span className="tc-badge"><Check className="tc-icon-sm" aria-hidden="true" />{d.times_cooked}×</span>}
-        <div className="muted" style={{fontSize: 13}}>{d.cuisine}{d.allergens.length ? ` · contains ${d.allergens.join(', ')}` : ''}</div></li>)}</ul></Card>
+      <div className="stack">
+        {c.reviews?.length > 0 && <Card><h2 className="section-title">What clients say</h2><div className="stack" style={{gap: 12}}>{c.reviews.map((r: any, i: number) => <ReviewQuote key={i} r={r} />)}</div>
+          <p className="muted" style={{fontSize: 13, marginTop: 8}}>Only from completed visits, shown with the client's permission.</p></Card>}
+        <Card><h2 className="section-title">Dishes</h2>
+          {c.dishes.some((d: any) => d.photo) && <div className="dish-gallery">{c.dishes.filter((d: any) => d.photo).slice(0, 6).map((d: any) => <figure key={d.id}><img src={d.photo} alt={d.name} loading="lazy" /><figcaption>{d.name}</figcaption></figure>)}</div>}
+          <ul className="list list--flush">{c.dishes.map((d: any) => <li key={d.id}><strong>{d.name}</strong> {d.times_cooked > 0 && <span className="tc-badge"><Check className="tc-icon-sm" aria-hidden="true" />{d.times_cooked}×</span>}
+          <div className="muted" style={{fontSize: 13}}>{d.cuisine}{d.allergens.length ? ` · contains ${d.allergens.join(', ')}` : ''}</div></li>)}</ul></Card>
+      </div>
     </div>
   </>;
 }

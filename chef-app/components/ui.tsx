@@ -4,7 +4,7 @@ import Link from './AppLink';
 import {useState} from 'react';
 import {BadgeCheck, ChefHat, Check, Hourglass, Leaf, Repeat2, ShieldCheck, Star, TriangleAlert, UserRoundCheck, UtensilsCrossed} from 'lucide-react';
 import {fitScore, fitBand, money, clock, TIERS, FIT_LABEL, visitPrice} from '../lib/domain.mjs';
-import {initials, dateLabel, hood} from './lib';
+import {initials, dateLabel, hood, uploadPhoto} from './lib';
 
 export const Icon = {ShieldCheck, BadgeCheck, Leaf, Repeat2, UserRoundCheck, Hourglass, TriangleAlert, Check, UtensilsCrossed, Star};
 
@@ -22,8 +22,39 @@ const STATUS: Record<string, [string, string]> = {
 export const Pill = ({tone = 'neutral', children}: {tone?: string, children: React.ReactNode}) => <span className={`pill pill--${tone}`}>{children}</span>;
 export const StatusPill = ({status}: {status: string}) => <Pill tone={STATUS[status]?.[1]}>{STATUS[status]?.[0] || status}</Pill>;
 
-export const Avatar = ({name, size = 52, ring = true}: {name: string, size?: number, ring?: boolean}) =>
-  <span className="tc-avatar" aria-hidden="true" style={{width: size, height: size, fontSize: size / 2.9, marginTop: 0, boxShadow: ring ? undefined : 'none'}}>{initials(name)}</span>;
+// A chef's photo when they've added one, otherwise their initials. Decorative: the name is always written next to it.
+export const Avatar = ({name, size = 52, ring = true, photo}: {name: string, size?: number, ring?: boolean, photo?: string}) =>
+  <span className="tc-avatar" aria-hidden="true" style={{width: size, height: size, fontSize: size / 2.9, marginTop: 0, boxShadow: ring ? undefined : 'none', overflow: 'hidden'}}>
+    {photo ? <img src={photo} alt="" width={size} height={size} loading="lazy" style={{width: '100%', height: '100%', objectFit: 'cover'}} /> : initials(name)}</span>;
+
+// Pick a photo, resize it in the browser, upload it, then hand back its URL. Shows progress and errors in place.
+export function PhotoPicker({label, current, onUploaded, shape = 'square', name}: {label: string, current?: string, onUploaded: (url: string) => Promise<any>, shape?: 'square' | 'round', name?: string}) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  return <div className={'photo-picker photo-picker--' + shape}>
+    <div className="photo-picker__preview">{current ? <img src={current} alt="" /> : <span className="muted">No photo yet</span>}</div>
+    <div>
+      <label className="tc-btn tc-btn--secondary tc-btn--sm photo-picker__btn">
+        <input type="file" accept="image/jpeg,image/png,image/webp,image/heic" className="sr-only" aria-label={name ? `${current ? 'Change' : 'Add'} photo of ${name}` : undefined} disabled={busy} onChange={async e => {
+          const file = e.target.files?.[0]; e.target.value = '';
+          if (!file) return;
+          setBusy(true); setError('');
+          try { await onUploaded(await uploadPhoto(file)); } catch (err: any) { setError(err.message || 'Upload failed.'); } finally { setBusy(false); }
+        }} />{busy ? 'Uploading…' : current ? `Change ${label}` : `Add ${label}`}</label>
+      {error && <p className="danger-text" role="alert" style={{margin: '6px 0 0', fontSize: 14}}>{error}</p>}
+    </div>
+  </div>;
+}
+
+// One review, attributed by neighborhood and month only (households chose to show it).
+export function ReviewQuote({r, compact = false}: {r: any, compact?: boolean}) {
+  if (!r) return null;
+  const month = new Date(r.month + '-15T12:00:00').toLocaleDateString('en-US', {month: 'short', year: 'numeric'});
+  return <figure className={'review-quote' + (compact ? ' review-quote--compact' : '')}>
+    <blockquote>“{compact && r.text.length > 110 ? r.text.slice(0, 107).trimEnd() + '…' : r.text}”</blockquote>
+    <figcaption><Star className="tc-icon-sm" aria-hidden="true" fill="currentColor" /> {r.rating}/5 · Verified client{r.neighborhood ? `, ${r.neighborhood}` : ''} · {month}</figcaption>
+  </figure>;
+}
 
 // Fit as words, not a 0-10 number: a "4.3" reads as a bad chef. The reasons list under it says why.
 export function FitScore({score}: {score: number}) {

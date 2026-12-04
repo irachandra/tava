@@ -53,11 +53,27 @@ export async function handleApi(req, opts) {
   try {
     const url = new URL(req.url);
     const m = req.method;
+    // Pictures: served as files (cacheable, public: they are shown on public profiles), uploaded as raw bytes.
+    const photoGet = url.pathname.match(/^\/api\/photos\/([0-9a-f-]{36})$/);
+    if (photoGet && (m === 'GET' || m === 'HEAD')) {
+      const p = await S.getPhoto(db, photoGet[1]);
+      return new Response(m === 'HEAD' ? null : p.bytes, {status: 200, headers: {'Content-Type': p.mime, 'Cache-Control': 'public, max-age=31536000, immutable', 'X-Content-Type-Options': 'nosniff'}});
+    }
+    const isUpload = url.pathname === '/api/photos' && m === 'POST';
     if (!['GET', 'HEAD'].includes(m)) {
       const origin = req.headers.get('origin');
       if (origin && hostOf(origin) !== url.host) fail('Cross-site requests are not allowed.', 403);
       if (req.headers.get('sec-fetch-site') === 'cross-site') fail('Cross-site requests are not allowed.', 403);
-      if (!(req.headers.get('content-type') || '').includes('application/json') && m !== 'DELETE') fail('Send JSON.', 415);
+      if (!isUpload && !(req.headers.get('content-type') || '').includes('application/json') && m !== 'DELETE') fail('Send JSON.', 415);
+    }
+    if (isUpload) {
+      const u = await S.sessionUser(db, cookieOf(req), now());
+      if (!u) fail('Sign in to continue.', 401);
+      await S.hit(db, 'photo:' + u.id, 30, 60000, now());
+      const len = Number(req.headers.get('content-length') || 0);
+      if (len > S.PHOTO_MAX_BYTES) fail('That picture is too large. Try a smaller one.', 413);
+      const bytes = new Uint8Array(await req.arrayBuffer());
+      return respond(200, await S.savePhoto(db, u, (req.headers.get('content-type') || '').split(';')[0].trim(), bytes, now()));
     }
     const token = cookieOf(req);
     const t = now();
@@ -73,7 +89,9 @@ export async function handleApi(req, opts) {
       await mailer(login.user.email, `Your ${BRAND.name} sign-in link`, `Sign in to ${BRAND.name}: ${link}\nThis link works once and expires in ${S.LOGIN_MINUTES} minutes.`);
       return link;
     };
-    if (!user && m !== 'GET' && m !== 'HEAD') await S.hit(db, 'ip:' + ip, 30, 60000, t);
+    // Analytics beacons have their own allowance, so they never use up the sign-in limit.
+    const isTrack = url.pathname === '/api/track';
+    if (!user && m !== 'GET' && m !== 'HEAD' && !isTrack) await S.hit(db, 'ip:' + ip, 30, 60000, t);
 
     const value = await (async () => {
       switch (route) {
@@ -82,6 +100,8 @@ export async function handleApi(req, opts) {
         case 'GET /feed': return S.feed(db, q);
         case 'GET /chefs': return S.browseChefs(db, q);
         case 'GET /chefs/:id': return S.publicChef(db, b);
+        case 'GET /guest/matches': return S.guestMatches(db, q, t);
+        case 'POST /track': await S.hit(db, 'track:' + ip, 240, 60000, t); return S.track(db, user, body, t);
         case 'POST /auth/link': {
           await S.hit(db, 'email:' + String(body.email || '').toLowerCase(), 5, 10 * 60000, t);
           const link = await sendLink(await S.requestLogin(db, body.email, t));
@@ -143,6 +163,8 @@ export async function handleApi(req, opts) {
         case 'POST /chef/submit': return S.submitChef(db, user);
         case 'POST /dishes': return S.addDish(db, user, body, t);
         case 'DELETE /dishes/:id': return S.removeDish(db, user, b);
+        case 'POST /dishes/:id/photo': return S.setDishPhoto(db, user, b, body);
+        case 'POST /chef/photo': return S.setChefPhoto(db, user, body, t);
         case 'GET /availability': return S.myAvailability(db, user, t);
         case 'POST /availability': return S.addAvailability(db, user, body, t);
         case 'DELETE /availability/:id': return S.removeAvailability(db, user, b, t);

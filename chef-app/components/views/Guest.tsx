@@ -3,8 +3,9 @@ import Link from '../AppLink';
 import {useEffect, useRef, useState} from 'react';
 import {useRouter, useSearchParams} from 'next/navigation';
 import {ArrowRight, BadgeCheck, CalendarCheck, ChefHat, Leaf, MapPin, Repeat2, Search, UserRoundCheck, Wallet} from 'lucide-react';
-import {api, formData, hood, plural, useApp, useLoad, rememberSearch, takeReturn} from '../lib';
-import {Avatar, Button, Empty, Field, FormError, Loading, PriceLine, Stars} from '../ui';
+import {api, formData, hood, plural, useApp, useLoad, rememberSearch, peekSearch, takeReturn, rememberReturn, track, rememberQuiz, peekQuiz, clearQuiz} from '../lib';
+import {Avatar, Button, Checks, CoverStatus, Empty, Field, FormError, Loading, PriceLine, ReviewQuote, Stars} from '../ui';
+import {ChefMatch} from './Household';
 import {BRAND, NEIGHBORHOODS, PILOT_NEIGHBORHOODS, TIERS, money, quote} from '../../lib/domain.mjs';
 import {DemoAccounts} from '../App';
 
@@ -20,7 +21,7 @@ const guestQuote = (c: any, tier: string) => quote({tier, groceryMode: 'chef_sho
 function ChefSearch({initial = {}, compact = false, onSearch}: {initial?: {neighborhood?: string, service?: string}, compact?: boolean, onSearch: (neighborhood: string, service: string) => void}) {
   const [service, setService] = useState(initial.service && (TIERS as any)[initial.service] ? initial.service : 'meal_prep');
   const [neighborhood, setNeighborhood] = useState(initial.neighborhood && (NEIGHBORHOODS as any)[initial.neighborhood] ? initial.neighborhood : PILOT_NEIGHBORHOODS[0]);
-  return <form className={'search-card' + (compact ? ' search-card--compact' : '')} onSubmit={e => { e.preventDefault(); rememberSearch({neighborhood, service}); onSearch(neighborhood, service); }}>
+  return <form className={'search-card' + (compact ? ' search-card--compact' : '')} onSubmit={e => { e.preventDefault(); rememberSearch({neighborhood, service}); track('search_submit', {service, neighborhood}); onSearch(neighborhood, service); }}>
     <fieldset className="search-card__services">
       <legend>What do you need?</legend>
       <div className="service-tiles">{SERVICES.map(k => { const I = SERVICE_ICON[k];
@@ -43,11 +44,13 @@ function ChefTile({c, tier = 'meal_prep'}: {c: any, tier?: string}) {
   const k = c.checks || {};
   const offers = c.tiers?.includes(tier) ? tier : (c.tiers?.[0] || 'meal_prep');
   return <Link prefetch={false} href={`/chef/${c.id}`} className="chef-tile">
-    <div className="chef-tile__head"><Avatar name={c.name} size={48} ring={false} />
+    {c.dish_photos?.length > 0 && <div className="chef-tile__photos" aria-hidden="true">{c.dish_photos.slice(0, 3).map((u: string) => <img key={u} src={u} alt="" loading="lazy" />)}</div>}
+    <div className="chef-tile__head"><Avatar name={c.name} size={48} ring={false} photo={c.photo} />
       <div><strong>{c.name}</strong><span className="muted">{hood(c.home_neighborhood)} · {money(c.hourly_rate)}/hr</span></div>
       <span className="chef-tile__rating"><Stars rating={c.stats.rating} n={c.stats.reviews} /></span></div>
     <PriceLine q={guestQuote(c, offers)} note={`for ${GUEST_PEOPLE}, ${(TIERS as any)[offers].name.toLowerCase()}`} />
     {c.dishes.length > 0 && <p className="chef-tile__dishes"><span className="muted">Signature dishes:</span> {c.dishes.join(', ')}</p>}
+    {c.review && <ReviewQuote r={c.review} compact />}
     <div className="chef-tile__meta">
       {k.tasting && <span><ChefHat className="tc-icon-sm" aria-hidden="true" />Tasting passed</span>}
       {k.food_handler && <span><BadgeCheck className="tc-icon-sm" aria-hidden="true" />Food handler card</span>}
@@ -60,6 +63,7 @@ function ChefTile({c, tier = 'meal_prep'}: {c: any, tier?: string}) {
 export function Landing() {
   const router = useRouter();
   const [preview] = useLoad(() => api('chefs?limit=3&service=meal_prep'), []);
+  useEffect(() => { track('landing_view'); }, []);
   return <div className="home">
     <section className="hero">
       <div className="hero__copy">
@@ -67,6 +71,7 @@ export function Landing() {
         <h1 className="hero__title">Same chef <span className="hl">every week</span>. A backup when they can't.</h1>
         <p className="hero__lede">A personal chef cooks fresh meals in your kitchen every week, built around your goals, diet and allergies. If they can't make it, a second chef who already knows your kitchen steps in.</p>
         <ChefSearch onSearch={(n, s) => router.push(browseUrl(n, s))} />
+        <p className="hero__quiz">Have allergies or goals? <Link prefetch={false} href="/start">Find your best match in about a minute</Link>, no account needed.</p>
       </div>
       <div className="hero__preview" aria-label="Chefs cooking in the pilot">
         <p className="hero__preview-label">Chefs in the pilot · prices for 2 people</p>
@@ -127,7 +132,7 @@ export function BrowseChefs() {
   const neighborhood = params?.get('neighborhood') || '', service = params?.get('service') || '';
   const [sort, setSort] = useState('recommended');
   const [r, error] = useLoad(() => api(`chefs?limit=24&neighborhood=${encodeURIComponent(neighborhood)}&service=${encodeURIComponent(service)}`), [neighborhood, service]);
-  useEffect(() => { try { sessionStorage.setItem(BROWSE_KEY, location.pathname + location.search); } catch { /* storage off */ } }, [neighborhood, service]);
+  useEffect(() => { try { sessionStorage.setItem(BROWSE_KEY, location.pathname + location.search); } catch { /* storage off */ } track('browse_view', {service, neighborhood}); }, [neighborhood, service]);
   const role = boot.user?.role;
   const where = (NEIGHBORHOODS as any)[neighborhood] ? hood(neighborhood) : 'the pilot area';
   const tier = (TIERS as any)[service] ? service : 'meal_prep';
@@ -141,7 +146,7 @@ export function BrowseChefs() {
     <div className="book-nudge"><MapPin className="tc-icon" aria-hidden="true" />
       {role === 'household' ? <><span>See how each chef fits your diet, goals and allergies.</span><Link prefetch={false} href="/match" className="tc-btn tc-btn--primary tc-btn--sm">See my matches</Link></>
         : role ? <span>You're signed in as a {role}. Households book chefs from their own account.</span>
-        : <><span>Free account: tell us your allergies and goals to see your matches and book a trial visit.</span><Link prefetch={false} href="/signin?new=1" className="tc-btn tc-btn--primary tc-btn--sm">Get started</Link></>}
+        : <><span>Tell us your allergies and goals to see which chefs fit you, with real openings. No account needed.</span><Link prefetch={false} href="/start" className="tc-btn tc-btn--primary tc-btn--sm">Find my match</Link></>}
     </div>
     {r && r.chefs.length > 1 && <label className="sort-by"><span>Sort by</span><select value={sort} onChange={e => setSort(e.target.value)}>
       {Object.entries(SORTS).map(([k, [label]]) => <option key={k} value={k}>{label}</option>)}</select></label>}
@@ -152,9 +157,17 @@ export function BrowseChefs() {
 }
 export const lastBrowseUrl = () => { try { return sessionStorage.getItem(BROWSE_KEY) || '/chefs'; } catch { return '/chefs'; } };
 
-// Where to go after signing in: onboarding first for a new household, otherwise wherever they were headed.
-export function nextPathAfterSignIn(b: any) {
-  if (b?.user?.role === 'household' && !b.household) return '/';
+// After signing in: a new household who took the quiz gets their answers saved as their profile (no second form);
+// a new household without quiz answers goes to the short profile form; everyone else goes where they were headed.
+export async function finishSignIn(b: any, refresh: () => Promise<any>): Promise<string> {
+  if (b?.user?.role === 'household' && !b.household) {
+    const q = peekQuiz();
+    if (!q) return '/';
+    try {
+      await api('household', {method: 'PUT', body: {...q, name: b.user.name, version: null}});
+      clearQuiz(); await refresh();
+    } catch { return '/'; }
+  }
   return takeReturn() || '/';
 }
 
@@ -169,9 +182,11 @@ export function SignIn({chef = false}: {chef?: boolean}) {
   const [email, setEmail] = useState('');
   const [error, setError] = useState('');
   const [exists, setExists] = useState(false);
+  const quiz = peekQuiz();
   useEffect(() => { if (boot.demo) api('accounts').then(setAccounts).catch(() => {}); }, [boot.demo]);
+  useEffect(() => { if (mode === 'new') track('signup_view', {source: quiz ? 'quiz' : 'direct'}); }, [mode]); // eslint-disable-line react-hooks/exhaustive-deps
   const switchMode = (m: 'in' | 'new') => { setMode(m); setSent(''); setError(''); setExists(false); };
-  const signInAs = async (id: string) => { const b = await run(() => api('session', {method: 'POST', body: {user_id: id}})); await refresh(); router.push(nextPathAfterSignIn(b)); };
+  const signInAs = async (id: string) => { await run(() => api('session', {method: 'POST', body: {user_id: id}})); const b = await refresh(); router.push(await finishSignIn(b, refresh)); };
   const requestLink = async (address: string) => {
     setError('');
     const r = await run(() => api('auth/link', {method: 'POST', body: {email: address}}), undefined, setError).catch(() => null);
@@ -203,10 +218,12 @@ export function SignIn({chef = false}: {chef?: boolean}) {
           const f = formData(e.currentTarget);
           const r = await run(() => api('accounts', {method: 'POST', body: f}), undefined, m => { setError(m); setExists(/already have an account/i.test(m)); }).catch(() => null);
           if (!r) return;
+          track('signup_complete', {kind: f.role, source: quiz ? 'quiz' : 'direct'});
           if (r.check_email) { setSent(f.email); return; }
-          const b = await refresh(); toast(`Welcome to ${BRAND.name}.`); router.push(nextPathAfterSignIn(b));
+          const b = await refresh(); toast(`Welcome to ${BRAND.name}.`); router.push(await finishSignIn(b, refresh));
         }}>
-          <h1 className="t-title">{chef ? 'Cook with ' + BRAND.name : 'Join ' + BRAND.name}</h1>
+          <h1 className="t-title">{chef ? 'Cook with ' + BRAND.name : quiz ? 'Create your free account to book' : 'Join ' + BRAND.name}</h1>
+          {quiz && !chef && <p className="muted" style={{margin: '4px 0 12px'}}>Your answers are saved: allergies, diets and goals carry over, so there's no second form.</p>}
           <fieldset><legend>I'm joining as</legend><div className="choice-cards">
             <label className="choice"><input type="radio" name="role" value="household" defaultChecked={!chef} /><div><strong>Someone who wants a chef</strong><span>Fresh meals cooked in your kitchen.</span></div></label>
             <label className="choice"><input type="radio" name="role" value="chef" defaultChecked={chef} /><div><strong>A chef</strong><span>Cook for clients near you.</span></div></label>
@@ -235,7 +252,7 @@ export function LoginLink({token}: {token: string}) {
   useEffect(() => {
     if (done.current) return; done.current = true;   // the link works once: never verify it twice
     run(() => api('auth/verify', {method: 'POST', body: {token}}), 'Signed in.')
-      .then(async () => { const b = await refresh(); router.replace(nextPathAfterSignIn(b)); })
+      .then(async () => { const b = await refresh(); router.replace(await finishSignIn(b, refresh)); })
       .catch(e => setFailed(e.message));
   }, [token, run, refresh, router]);
   if (failed) return <div className="card" style={{maxWidth: 480, margin: '0 auto'}}><h1 className="t-title">This link didn't work</h1>
@@ -245,12 +262,14 @@ export function LoginLink({token}: {token: string}) {
 
 // Chef recruiting: what the work is, what we check and what happens next, before asking for details.
 export function CookPage() {
+  useEffect(() => { track('cook_page_view'); }, []);
+  const apply = () => track('chef_apply_start');
   return <div className="cook-page">
     <section className="card">
       <p className="eyebrow">Cook with {BRAND.name} · San Francisco pilot</p>
       <h1 className="t-display">Cook for the same clients every week, close to home.</h1>
       <p className="t-body" style={{marginTop: 12}}>You cook in clients' kitchens in {PILOT_NEIGHBORHOODS.map(hood).join(', ')}. Clients book a trial visit, then keep you on a weekly plan.</p>
-      <div className="row" style={{marginTop: 20}}><Link prefetch={false} href="/join" className="tc-btn tc-btn--primary">Apply to cook</Link></div>
+      <div className="row" style={{marginTop: 20}}><Link prefetch={false} href="/join" className="tc-btn tc-btn--primary" onClick={apply}>Apply to cook</Link></div>
     </section>
     <div className="cols cols--even" style={{marginTop: 16}}>
       <section className="card"><h2 className="section-title">How you're paid</h2>
@@ -275,6 +294,78 @@ export function CookPage() {
         <li><span className="steps__n">3</span><strong>Tasting and checks</strong><p>We email you to schedule a tasting and start your checks.</p></li>
         <li><span className="steps__n">4</span><strong>Go live</strong><p>Add your available hours and clients can book you.</p></li>
       </ol>
-      <Link prefetch={false} href="/join" className="tc-btn tc-btn--primary" style={{marginTop: 16}}>Apply to cook</Link></section>
+      <Link prefetch={false} href="/join" className="tc-btn tc-btn--primary" style={{marginTop: 16}} onClick={apply}>Apply to cook</Link></section>
+  </div>;
+}
+
+// Guest quiz: the few answers matching needs, then real matches with prices and openings, no account.
+// The account is asked for only when they choose to book, and the answers become their profile.
+export function GuestStart() {
+  const {boot} = useApp();
+  const router = useRouter();
+  const params = useSearchParams();
+  const wanted = params?.get('chef') || '';
+  const c = boot.catalog;
+  const saved = peekQuiz() || {};
+  const searched = peekSearch();
+  const [q, setQ] = useState<any>(() => ({neighborhood: saved.neighborhood || (NEIGHBORHOODS as any)[searched.neighborhood || '']?.pilot && searched.neighborhood || PILOT_NEIGHBORHOODS[0],
+    tier: saved.tier || ((TIERS as any)[searched.service || ''] ? searched.service : 'meal_prep'), people: saved.people || 1,
+    allergies: saved.allergies || [], diets: saved.diets || [], goals: saved.goals || []}));
+  const [m, setM] = useState<any>(null);
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const results = useRef<HTMLDivElement>(null);
+  useEffect(() => { track('quiz_start', {source: wanted ? 'chef_profile' : 'direct'}); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  const toggle = (k: string, v: string) => setQ((x: any) => ({...x, [k]: x[k].includes(v) ? x[k].filter((y: string) => y !== v) : [...x[k], v]}));
+  const run = async (e?: React.FormEvent) => {
+    e?.preventDefault(); setBusy(true); setError('');
+    const answers = {...q, grocery_mode: 'chef_shops'};
+    rememberQuiz(answers); rememberSearch({neighborhood: q.neighborhood, service: q.tier});
+    try {
+      const r = await api(`guest/matches?neighborhood=${q.neighborhood}&tier=${q.tier}&people=${q.people}&allergies=${encodeURIComponent(q.allergies.join(','))}&diets=${encodeURIComponent(q.diets.join(','))}`);
+      setM(r); track('quiz_complete', {tier: q.tier, neighborhood: q.neighborhood, results: String(r.results.length)});
+      if (!r.waitlisted && r.results.length) track('matches_view', {source: 'quiz', results: String(r.results.length)});
+      setTimeout(() => results.current?.scrollIntoView({behavior: 'smooth', block: 'start'}), 50);
+    } catch (err: any) { setError(err.message); } finally { setBusy(false); }
+  };
+  const book = (r: any) => {
+    rememberQuiz({...q, grocery_mode: 'chef_shops'}); rememberReturn(`/match?chef=${r.chef.id}`);
+    track('booking_sheet_open', {chef_id: r.chef.id, source: 'quiz'});
+    router.push('/signin?new=1');
+  };
+  const ordered = m ? (wanted ? [...m.results.filter((r: any) => r.chef.id === wanted), ...m.results.filter((r: any) => r.chef.id !== wanted)] : m.results) : [];
+  const outside = !(NEIGHBORHOODS as any)[q.neighborhood]?.pilot;
+  return <div className="quiz">
+    <div className="page-head"><div><h1 className="t-display">Find your chef</h1><p>About a minute. No account needed to see your matches and prices.</p></div></div>
+    <form className="card quiz__form" onSubmit={run}>
+      <div className="grid2">
+        <Field label="Your neighborhood"><select value={q.neighborhood} onChange={e => setQ({...q, neighborhood: e.target.value})}>
+          {Object.entries(c.neighborhoods).map(([k, n]: any) => <option key={k} value={k}>{n.name}{n.pilot ? '' : ' (waitlist)'}</option>)}</select></Field>
+        <Field label="People to cook for"><input type="number" min={1} max={20} value={q.people} onChange={e => setQ({...q, people: Math.max(1, Math.min(20, Number(e.target.value) || 1))})} /></Field>
+      </div>
+      {outside && <div style={{margin: '-4px 0 16px'}}><CoverStatus tone="waiting" title="We're not cooking there yet">The pilot covers Noe Valley, Glen Park and Bernal Heights. Create a free account and we'll email you when we open near you.</CoverStatus></div>}
+      <fieldset><legend>What do you need?</legend><div className="choice-cards">{SERVICES.map(k => { const t = (TIERS as any)[k];
+        return <label key={k} className="choice"><input type="radio" name="tier" checked={q.tier === k} onChange={() => setQ({...q, tier: k})} /><div><strong>{t.name}</strong><span>{t.blurb}</span></div></label>; })}</div></fieldset>
+      <fieldset><legend>Allergies <span className="muted">· we only show chefs set up for every one</span></legend>
+        <div className="checks">{c.allergens.map((x: string) => <label key={x} className="check-chip"><input type="checkbox" checked={q.allergies.includes(x)} onChange={() => toggle('allergies', x)} /><span>{x}</span></label>)}</div></fieldset>
+      <fieldset><legend>Diets <span className="muted">· optional</span></legend>
+        <div className="checks">{c.diets.map((x: string) => <label key={x} className="check-chip"><input type="checkbox" checked={q.diets.includes(x)} onChange={() => toggle('diets', x)} /><span>{x}</span></label>)}</div></fieldset>
+      <fieldset><legend>Your goals <span className="muted">· optional, shared with your chef</span></legend>
+        <div className="checks">{(c.goals || []).map((x: string) => <label key={x} className="check-chip"><input type="checkbox" checked={q.goals.includes(x)} onChange={() => toggle('goals', x)} /><span>{x}</span></label>)}</div></fieldset>
+      <FormError message={error} />
+      <button className="tc-btn tc-btn--primary" disabled={busy}>{busy ? 'Finding chefs…' : m ? 'Update my matches' : 'See my matches'}</button>
+    </form>
+    <div ref={results} style={{scrollMarginTop: 80}}>
+      {m && (m.waitlisted
+        ? <div className="card" style={{marginTop: 16}}><h2 className="t-title">We're not in {m.neighborhood} yet</h2><p className="muted" style={{margin: '8px 0 12px'}}>Join the waitlist and we'll email you when chefs cover your area.</p>
+            <Link prefetch={false} href="/signin?new=1" className="tc-btn tc-btn--primary">Join the waitlist</Link></div>
+        : !m.results.length ? <div style={{marginTop: 16}}><Empty title="No chefs fit yet">Try another service. Allergies always stay a hard filter.</Empty></div>
+        : <div style={{marginTop: 24}}>
+            <h2 className="t-title">Your matches</h2>
+            <p className="muted" style={{margin: '4px 0 12px'}}>Safe for {q.allergies.join(', ') || 'your allergies'} · {plural(q.people, 'person', 'people')} · prices include estimated groceries. You'll create a free account when you book.</p>
+            {wanted && !m.results.some((r: any) => r.chef.id === wanted) && <div style={{marginBottom: 12}}><CoverStatus tone="waiting" title="The chef you picked isn't a match for these answers">They may not cover your area or every allergy and diet you chose. Here are the chefs who do.</CoverStatus></div>}
+            <div className="stack">{ordered.slice(0, 6).map((r: any, i: number) => <ChefMatch key={r.chef.id} r={r} m={m} best={i === 0 && r.chef.id !== wanted} chosen={!!wanted && r.chef.id === wanted} onGuest={book} />)}</div>
+          </div>)}
+    </div>
   </div>;
 }

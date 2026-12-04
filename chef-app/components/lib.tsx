@@ -13,6 +13,42 @@ export async function api(path: string, {method = 'GET', body}: {method?: string
   return v;
 }
 
+// ---------- Analytics ----------
+// Anonymous funnel events (see TRACKED in lib/server/services.mjs). A random id per browser; no names or emails.
+function anonId() {
+  try { let a = localStorage.getItem('tava_anon'); if (!a) { a = uid(); localStorage.setItem('tava_anon', a); } return a; }
+  catch { return 'no-storage-' + Math.random().toString(36).slice(2, 10); }
+}
+export function track(name: string, props: Record<string, any> = {}) {
+  try {
+    fetch('/api/track', {method: 'POST', keepalive: true, headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({name, anon: anonId(), path: location.pathname, props})}).catch(() => {});
+  } catch { /* never break the page for analytics */ }
+}
+
+// ---------- Photos ----------
+// Resize in the browser before upload: longest side 1600px, WebP (JPEG where WebP isn't supported), about 300 KB.
+export async function uploadPhoto(file: File): Promise<string> {
+  if (!/^image\/(jpeg|png|webp|heic|heif)$/.test(file.type) && !/\.(jpe?g|png|webp|heic)$/i.test(file.name)) throw new ApiError('Choose a photo (JPEG, PNG or WebP).', 415);
+  const bitmap = await createImageBitmap(file).catch(() => { throw new ApiError("We couldn't read that photo. Try a JPEG or PNG.", 415); });
+  const scale = Math.min(1, 1600 / Math.max(bitmap.width, bitmap.height));
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.round(bitmap.width * scale); canvas.height = Math.round(bitmap.height * scale);
+  canvas.getContext('2d')!.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+  const toBlob = (type: string, q: number) => new Promise<Blob | null>(res => canvas.toBlob(res, type, q));
+  let blob: Blob | null = null;
+  for (const q of [0.82, 0.7, 0.55]) {
+    blob = await toBlob('image/webp', q);
+    if (!blob || blob.type !== 'image/webp') blob = await toBlob('image/jpeg', q);
+    if (blob && blob.size <= 450 * 1024) break;
+  }
+  if (!blob) throw new ApiError("We couldn't prepare that photo.", 415);
+  const r = await fetch('/api/photos', {method: 'POST', headers: {'Content-Type': blob.type}, body: blob});
+  const v: any = await r.json().catch(() => ({error: 'Upload failed. Please try again.'}));
+  if (!r.ok) throw new ApiError(v.error || 'Upload failed.', r.status);
+  return v.url;
+}
+
 // ---------- Formatting ----------
 export const dateLabel = (d: string) => new Date(d + 'T12:00:00').toLocaleDateString('en-US', {weekday: 'short', month: 'short', day: 'numeric'});
 export const longDate = (d: string) => new Date(d + 'T12:00:00').toLocaleDateString('en-US', {weekday: 'long', month: 'long', day: 'numeric'});
@@ -34,6 +70,11 @@ export function peekReturn(): string { try { return safePath(sessionStorage.getI
 const SEARCH_KEY = 'tava_search';
 export function rememberSearch(v: {neighborhood?: string, service?: string}) { try { sessionStorage.setItem(SEARCH_KEY, JSON.stringify(v)); } catch { /* storage off */ } }
 export function peekSearch(): {neighborhood?: string, service?: string} { try { return JSON.parse(sessionStorage.getItem(SEARCH_KEY) || '{}') || {}; } catch { return {}; } }
+// Answers to the guest quiz, kept until they create an account and become the household profile.
+const QUIZ_KEY = 'tava_quiz';
+export function rememberQuiz(q: any) { try { sessionStorage.setItem(QUIZ_KEY, JSON.stringify(q)); } catch { /* storage off */ } }
+export function peekQuiz(): any { try { return JSON.parse(sessionStorage.getItem(QUIZ_KEY) || 'null'); } catch { return null; } }
+export function clearQuiz() { try { sessionStorage.removeItem(QUIZ_KEY); } catch { /* storage off */ } }
 export function takeReturn(): string { const p = peekReturn(); try { sessionStorage.removeItem(RETURN_KEY); } catch { /* storage off */ } return p; }
 
 // Reads a form into a plain object. Checkbox groups (same name, several boxes) become arrays.

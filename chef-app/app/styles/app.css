@@ -388,3 +388,43 @@ html { scroll-padding-top: 80px; }
 .cook-page { max-width: 960px; margin: 0 auto; }
 .steps--compact { grid-template-columns: 1fr; }
 @media (min-width: 760px) { .steps--compact { grid-template-columns: repeat(4, 1fr); } }
+
+/* ---------- Guest quiz, photos, review quotes (Dec 2026) ---------- */
+.hero__quiz { margin: 12px 2px 0; font: 400 15px/22px var(--font-sans); color: var(--ink-muted); }
+.hero__quiz a { font-weight: 650; }
+.quiz { max-width: 820px; margin: 0 auto; }
+.quiz__form fieldset { margin-bottom: 16px; }
+
+.review-quote { margin: 10px 0 0; padding: 10px 12px; border-radius: var(--radius-sm); background: var(--surface-200); }
+.review-quote blockquote { margin: 0; font: 400 15px/22px var(--font-sans); color: var(--ink); }
+.review-quote figcaption { display: flex; align-items: center; gap: 4px; margin-top: 6px; font: 600 12px/16px var(--font-sans); color: var(--ink-muted); }
+.review-quote figcaption .tc-icon-sm { color: var(--saffron); }
+.review-quote--compact blockquote { font-size: 14px; line-height: 20px; }
+
+.chef-tile__photos { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; margin: -4px -4px 12px; border-radius: var(--radius-sm); overflow: hidden; }
+.chef-tile__photos img { width: 100%; aspect-ratio: 4 / 3; object-fit: cover; display: block; }
+
+.photo-picker { display: flex; align-items: center; gap: 12px; }
+.photo-picker__preview { width: 64px; height: 64px; flex: none; display: grid; place-items: center; overflow: hidden; border-radius: var(--radius-sm);
+  background: var(--surface-200); border: 1px dashed var(--line-strong); font-size: 11px; text-align: center; line-height: 14px; padding: 2px; }
+.photo-picker--round .photo-picker__preview { width: 88px; height: 88px; border-radius: 50%; }
+.photo-picker__preview img { width: 100%; height: 100%; object-fit: cover; }
+.photo-picker__btn { cursor: pointer; min-height: 44px; }
+.photo-picker__btn:focus-within { outline: 2px solid var(--focus); outline-offset: 2px; }
+.dish-row { align-items: center; gap: 12px; }
+.dish-row .photo-picker { flex-direction: column; align-items: flex-start; gap: 4px; }
+
+.dish-gallery { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 8px; margin-bottom: 12px; }
+.dish-gallery figure { margin: 0; }
+.dish-gallery img { width: 100%; aspect-ratio: 1; object-fit: cover; border-radius: var(--radius-sm); display: block; }
+.dish-gallery figcaption { font: 600 13px/18px var(--font-sans); margin-top: 4px; }
+
+.match .photos .has-photo { position: relative; padding: 0; overflow: hidden; }
+.match .photos .has-photo img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.match .photos .photo-caption { position: absolute; left: 6px; right: 6px; bottom: 6px; padding: 2px 6px; border-radius: 6px; background: rgba(0,0,0,.55); color: #fff; font: 600 12px/16px var(--font-sans); }
+.match .photos .has-photo .tile-verified { position: absolute; top: 6px; left: 6px; z-index: 1; }
+
+.post__tile--photo { position: relative; overflow: hidden; }
+.post__img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.post__tile--photo > div { position: relative; z-index: 1; background: rgba(0,0,0,.45); color: #fff; padding: 6px 10px; border-radius: 8px; }
+.data.funnel td:nth-child(2), .data.funnel td:nth-child(3) { font-variant-numeric: tabular-nums; }

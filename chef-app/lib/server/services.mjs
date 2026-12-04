@@ -207,6 +207,7 @@ export async function publicChef(db, chefId) {
   return {id: c.id, name: c.name, bio: c.bio, photo: c.photo, home_neighborhood: c.home_neighborhood, neighborhoods: c.neighborhoods,
     tiers: c.tiers, diets: c.diets, allergy_safe: c.allergy_safe, hourly_rate: c.hourly_rate, food_handler: !!c.food_handler, checks: {background: c.background_check === 'clear', tasting: !!c.tasting_passed, food_handler: !!c.food_handler},
     dishes: await dishesOf(db, c.id), stats: await chefStats(db, c.id),
+    reviews: (await latestReviews(db, [c.id], 6)).get(c.id) || [],
     posts: await db.all('SELECT * FROM posts WHERE chef_id=? ORDER BY created_at DESC LIMIT 12', c.id)};
 }
 // Public browsing for visitors without an account: active chefs who serve a neighborhood and offer a service,
@@ -222,8 +223,11 @@ export async function browseChefs(db, input = {}) {
     .sort((a, b) => b.rank - a.rank || a.c.name.localeCompare(b.c.name)).slice(0, limit).map(x => x.c);
   const dishes = list.length ? await db.all(`SELECT chef_id, name FROM dishes WHERE active=1 AND chef_id IN (${list.map(() => '?').join(',')})
     ORDER BY times_cooked DESC, name`, ...list.map(c => c.id)) : [];
+  const reviews = await latestReviews(db, list.map(c => c.id), 1);
+  const dishPhotos = list.length ? await db.all(`SELECT chef_id, photo FROM dishes WHERE active=1 AND photo<>'' AND chef_id IN (${list.map(() => '?').join(',')}) ORDER BY times_cooked DESC`, ...list.map(c => c.id)) : [];
   return {total: matched.length,
-    chefs: list.map(c => ({id: c.id, name: c.name, bio: c.bio, home_neighborhood: c.home_neighborhood, neighborhoods: c.neighborhoods,
+    chefs: list.map(c => ({id: c.id, name: c.name, bio: c.bio, photo: c.photo, review: reviews.get(c.id)?.[0] || null,
+      dish_photos: dishPhotos.filter(d => d.chef_id === c.id).slice(0, 3).map(d => d.photo), home_neighborhood: c.home_neighborhood, neighborhoods: c.neighborhoods,
       tiers: c.tiers, diets: c.diets, allergy_safe: c.allergy_safe, hourly_rate: c.hourly_rate, food_handler: !!c.food_handler, checks: {background: c.background_check === 'clear', tasting: !!c.tasting_passed, food_handler: !!c.food_handler},
       dishes: dishes.filter(d => d.chef_id === c.id).slice(0, 3).map(d => d.name), stats: publicStats(c)}))};
 }
@@ -247,7 +251,7 @@ export async function saveChef(db, user, input, now = Date.now()) {
   const c = {name: clean(input.name, 80) || fail('Enter the name clients will see.'), bio: clean(input.bio, 600),
     home_neighborhood: NEIGHBORHOODS[input.home_neighborhood] ? input.home_neighborhood : fail('Choose your home neighborhood.'),
     neighborhoods: areas, tiers, diets: listOf(input.diets, DIETS, 'diets'), allergy_safe: listOf(input.allergy_safe, ALLERGENS, 'allergy training'),
-    hourly_rate: intIn(input.hourly_rate, 2500, 20000, 'Hourly rate (cents)'), photo: /^https:\/\//.test(input.photo || '') ? clean(input.photo, 400) : ''};
+    hourly_rate: intIn(input.hourly_rate, 2500, 20000, 'Hourly rate (cents)'), photo: input.photo === undefined ? (existing?.photo || '') : photoRef(input.photo)};
   const t = stampOf(now);
   return await db.tx(async () => {
     if (existing) {
@@ -290,6 +294,80 @@ export async function addDish(db, user, input, now = Date.now()) {
     j(listOf(input.tags, DIETS, 'diet tags')), j(listOf(input.allergens, ALLERGENS, 'allergens')), stampOf(now));
   return await dishesOf(db, c.id);
 }
+// ---------- Photos ----------
+// Pictures are resized in the browser (max 1600px, about 300 KB) and checked here by their first bytes, not their name.
+export const PHOTO_MAX_BYTES = 600 * 1024;
+const PHOTO_TYPES = {'image/jpeg': b => b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff,
+  'image/png': b => b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47,
+  'image/webp': b => b[0] === 0x52 && b[1] === 0x49 && b[2] === 0x46 && b[3] === 0x46 && b[8] === 0x57 && b[9] === 0x45 && b[10] === 0x42 && b[11] === 0x50};
+export const photoRef = v => typeof v === 'string' && /^\/api\/photos\/[0-9a-f-]{36}$/.test(v) ? v : (/^https:\/\//.test(v || '') ? clean(v, 400) : '');
+export async function savePhoto(db, user, mime, bytes, now = Date.now()) {
+  requireRole(user, 'chef', 'ops');
+  if (!PHOTO_TYPES[mime]) fail('Upload a JPEG, PNG or WebP picture.', 415);
+  if (!bytes.length) fail('That picture is empty.');
+  if (bytes.length > PHOTO_MAX_BYTES) fail('That picture is too large. Try a smaller one.', 413);
+  if (!PHOTO_TYPES[mime](bytes)) fail('That file is not a picture we can use.', 415);
+  const pid = id();
+  await db.run('INSERT INTO photos(id,owner_id,mime,bytes,size,created_at) VALUES(?,?,?,?,?,?)', pid, user.id, mime, bytes, bytes.length, stampOf(now));
+  return {id: pid, url: `/api/photos/${pid}`};
+}
+export async function getPhoto(db, photoId) {
+  if (!/^[0-9a-f-]{36}$/.test(String(photoId))) fail('Not found.', 404);
+  const p = await db.get('SELECT mime, bytes FROM photos WHERE id=?', String(photoId)) || fail('Not found.', 404);
+  return {mime: p.mime, bytes: p.bytes instanceof Uint8Array ? p.bytes : new Uint8Array(p.bytes)};
+}
+// A photo can only be attached by the chef who uploaded it.
+async function ownPhoto(db, user, ref) {
+  const r = photoRef(ref);
+  if (!r) return '';
+  if (r.startsWith('/api/photos/') && !await db.get('SELECT 1 FROM photos WHERE id=? AND owner_id=?', r.slice(12), user.id)) fail('Upload the picture again.', 403);
+  return r;
+}
+export async function setChefPhoto(db, user, input, now = Date.now()) {
+  requireRole(user, 'chef');
+  const c = await chefFor(db, user) || fail('Create your profile first.', 404);
+  await db.run('UPDATE chefs SET photo=?,version=version+1,updated_at=? WHERE id=?', await ownPhoto(db, user, input.photo), stampOf(now), c.id);
+  return await myChef(db, user);
+}
+export async function setDishPhoto(db, user, dishId, input) {
+  requireRole(user, 'chef');
+  const c = await chefFor(db, user) || fail('Create your profile first.', 404);
+  const r = await db.run('UPDATE dishes SET photo=? WHERE id=? AND chef_id=? AND active=1', await ownPhoto(db, user, input.photo), String(dishId), c.id);
+  if (!r.changes) fail('Dish not found.', 404);
+  return await dishesOf(db, c.id);
+}
+
+// ---------- Analytics ----------
+// Anonymous funnel events only: a fixed list of names, a random browser id, a path and a few known properties.
+export const TRACKED = ['landing_view', 'search_submit', 'browse_view', 'chef_profile_view', 'quiz_start', 'quiz_complete', 'matches_view',
+  'booking_sheet_open', 'signup_view', 'signup_complete', 'cook_page_view', 'chef_apply_start'];
+const TRACK_PROPS = ['service', 'neighborhood', 'chef_id', 'tier', 'kind', 'source', 'results'];
+export async function track(db, user, input, now = Date.now()) {
+  const name = TRACKED.includes(input.name) ? input.name : fail('Unknown event.');
+  const anon = /^[a-z0-9-]{8,64}$/i.test(String(input.anon || '')) ? String(input.anon) : fail('Missing id.');
+  const props = {};
+  for (const k of TRACK_PROPS) if (input.props?.[k] != null) props[k] = clean(input.props[k], 60);
+  await db.run('INSERT INTO analytics_events(id,name,anon_id,user_id,role,path,props,created_at) VALUES(?,?,?,?,?,?,?,?)',
+    id(), name, anon, user?.id || null, user?.role || 'guest', clean(input.path, 120).replace(/\?.*$/, ''), j(props), stampOf(now));
+  return {ok: true};
+}
+// The pilot funnel for the last N days: people (browser ids) at each step, then bookings from the real tables.
+export async function funnel(db, now = Date.now(), days = 30) {
+  const since = stampOf(now - days * 864e5);
+  const people = async name => Number((await db.get('SELECT COUNT(DISTINCT anon_id) n FROM analytics_events WHERE name=? AND created_at>=?', name, since)).n);
+  const steps = [
+    ['Visited the home page', await people('landing_view')],
+    ['Searched or took the quiz', Number((await db.get("SELECT COUNT(DISTINCT anon_id) n FROM analytics_events WHERE name IN ('search_submit','quiz_complete') AND created_at>=?", since)).n)],
+    ['Saw matches with prices', await people('matches_view')],
+    ['Opened a booking sheet', await people('booking_sheet_open')],
+    ['Created an account (household)', Number((await db.get("SELECT COUNT(*) n FROM users WHERE role='household' AND created_at>=?", since)).n)],
+    ['Booked a trial', Number((await db.get('SELECT COUNT(*) n FROM visits WHERE trial=1 AND created_at>=?', since)).n)],
+    ['Trial completed', Number((await db.get("SELECT COUNT(*) n FROM visits WHERE trial=1 AND status='completed' AND created_at>=?", since)).n)],
+    ['Started a weekly plan', Number((await db.get('SELECT COUNT(*) n FROM plans WHERE created_at>=?', since)).n)],
+  ];
+  return {days, steps: steps.map(([label, n]) => ({label, n}))};
+}
+
 export async function removeDish(db, user, dishId) {
   requireRole(user, 'chef');
   const c = await chefFor(db, user) || fail('Create your profile first.', 404);
@@ -407,7 +485,7 @@ async function candidates(db, exclude = []) {
   const version = (await db.get("SELECT value FROM meta WHERE key='roster'")).value;
   if (db.cache.roster?.version !== version) {
     const dishes = new Map();
-    for (const d of await db.all("SELECT d.id, d.chef_id, d.name, d.cuisine, d.tags, d.allergens, d.times_cooked FROM dishes d JOIN chefs c ON c.id=d.chef_id WHERE c.status='active' AND d.active=1 ORDER BY d.times_cooked DESC, d.name"))
+    for (const d of await db.all("SELECT d.id, d.chef_id, d.name, d.cuisine, d.tags, d.allergens, d.times_cooked, d.photo FROM dishes d JOIN chefs c ON c.id=d.chef_id WHERE c.status='active' AND d.active=1 ORDER BY d.times_cooked DESC, d.name"))
       (dishes.get(d.chef_id) || dishes.set(d.chef_id, []).get(d.chef_id)).push(Object.freeze(d));
     const stats = new Map((await db.all("SELECT s.* FROM chef_stats s JOIN chefs c ON c.id=s.chef_id WHERE c.status='active'")).map(r => [r.chef_id, Object.freeze(r)]));
     db.cache.roster = {version, list: (await db.all("SELECT * FROM chefs WHERE status='active'"))
@@ -450,6 +528,22 @@ function baseRanking(db, pool, need) {
 export async function matches(db, user, input = {}, now = Date.now()) {
   requireRole(user, 'household');
   const h = await householdFor(db, user) || fail('Tell us about your household first.', 404);
+  return await rankMatches(db, h, input, now);
+}
+// Matches for a visitor without an account: the same ranking, from the answers to the short quiz.
+// Nothing is stored. Booking still needs an account; the answers then become the household profile.
+export async function guestMatches(db, input = {}, now = Date.now()) {
+  const split = v => Array.isArray(v) ? v : String(v ?? '').split(',').map(x => x.trim()).filter(Boolean);
+  const h = {
+    neighborhood: NEIGHBORHOODS[input.neighborhood] ? input.neighborhood : fail('Choose your neighborhood.'),
+    tier: TIERS[input.tier] ? input.tier : 'meal_prep', grocery_mode: GROCERY_MODES[input.grocery_mode] ? input.grocery_mode : 'chef_shops',
+    people: intIn(input.people || 1, 1, 20, 'People'), budget: 0,
+    allergies: listOf(split(input.allergies), ALLERGENS, 'allergies'), diets: listOf(split(input.diets), DIETS, 'diets'),
+    cuisines: listOf(split(input.cuisines), CUISINES, 'cuisines'),
+  };
+  return await rankMatches(db, h, {...input, limit: Math.min(Number(input.limit) || 12, 20)}, now);
+}
+async function rankMatches(db, h, input, now) {
   if (!PILOT_NEIGHBORHOODS.includes(h.neighborhood)) return {waitlisted: true, neighborhood: NEIGHBORHOODS[h.neighborhood].name, results: []};
   const tier = TIERS[input.tier] ? input.tier : h.tier, groceryMode = GROCERY_MODES[input.grocery_mode] ? input.grocery_mode : h.grocery_mode;
   const cadence = input.cadence === 'biweekly' ? 'biweekly' : 'weekly';
@@ -467,15 +561,31 @@ export async function matches(db, user, input = {}, now = Date.now()) {
     .sort((a, b) => b.score - a.score || a.chef.hourly_rate - b.chef.hourly_rate) : window);
   // Bookable chefs first (score order kept within each group): the top card should be one you can actually book.
   const ranked = [...scored.filter(r => open.get(r.chef.id).length), ...scored.filter(r => !open.get(r.chef.id).length)];
+  const shown = ranked.slice(0, limit);
+  const reviews = await latestReviews(db, shown.map(r => r.chef.id), 1);
   return {waitlisted: false, tier, grocery_mode: groceryMode, cadence, pref, excluded: pool.length - byBase.length, total: byBase.length,
-    results: ranked.slice(0, limit).map(r => ({
+    results: shown.map(r => ({
       chef: {id: r.chef.id, name: r.chef.name, bio: r.chef.bio, photo: r.chef.photo, hourly_rate: r.chef.hourly_rate, home_neighborhood: r.chef.home_neighborhood,
-        dishes: r.chef.dishes.slice(0, 6).map(d => ({id: d.id, name: d.name, cuisine: d.cuisine, times_cooked: d.times_cooked})), diets: r.chef.diets,
+        dishes: r.chef.dishes.slice(0, 6).map(d => ({id: d.id, name: d.name, cuisine: d.cuisine, times_cooked: d.times_cooked, photo: d.photo || ''})), diets: r.chef.diets,
         allergy_safe: r.chef.allergy_safe, food_handler: r.chef.food_handler, checks: {background: r.chef.background_check === 'clear', tasting: !!r.chef.tasting_passed, food_handler: !!r.chef.food_handler}},
       stats: publicStats(r.stats), score: r.score, reasons: r.reasons,
       quote: quote({tier, groceryMode, people: h.people, hourlyRate: r.chef.hourly_rate, reliability: true}),
-      openings: open.get(r.chef.id),
+      openings: open.get(r.chef.id), review: reviews.get(r.chef.id)?.[0] || null,
     }))};
+}
+
+// ---------- Reviews ----------
+// Only reviews the household agreed to show. Never a name: the neighborhood and month are the attribution.
+async function latestReviews(db, chefIds, perChef = 3) {
+  const out = new Map();
+  if (!chefIds.length) return out;
+  const rows = await db.all(`SELECT v.chef_id, v.rating, v.review, v.date, h.neighborhood FROM visits v JOIN households h ON h.id=v.household_id
+    WHERE v.review_public=1 AND v.review<>'' AND v.chef_id IN (${chefIds.map(() => '?').join(',')}) ORDER BY v.date DESC`, ...chefIds);
+  for (const r of rows) {
+    const list = out.get(r.chef_id) || out.set(r.chef_id, []).get(r.chef_id);
+    if (list.length < perChef) list.push({rating: r.rating, text: r.review, month: r.date.slice(0, 7), neighborhood: NEIGHBORHOODS[r.neighborhood]?.name || ''});
+  }
+  return out;
 }
 // Backup for one visit: the best other eligible chef who is actually free (work or standby) at that time.
 async function freeBackup(db, need, excludeIds, date, start, minutes, ranked = null) {
@@ -1167,7 +1277,8 @@ export async function rateVisit(db, user, visitId, input, now = Date.now()) {
     if (v.rating) fail('You already rated this visit.', 409);
     const rating = intIn(input.rating, 1, 5, 'Rating');
     const share = !!input.share_consent;
-    await bump(db, v, {rating, review: clean(input.review, 500), share_consent: share ? 1 : 0}, now);
+    const review = clean(input.review, 500);
+    await bump(db, v, {rating, review, share_consent: share ? 1 : 0, review_public: review && input.review_public ? 1 : 0}, now);
     await bumpStat(db, v.chef_id, 'rating_sum', rating); await bumpStat(db, v.chef_id, 'rating_n');
     const hood = NEIGHBORHOODS[(await db.get('SELECT neighborhood FROM households WHERE id=?', v.household_id)).neighborhood].name;
     // Verified posts only for dishes the rated chef owns and cooked.
@@ -1276,7 +1387,7 @@ export async function createPost(db, user, input, now = Date.now()) {
   const c = await chefFor(db, user) || fail('Create your profile first.', 404);
   const dish = input.dish_id ? await db.get('SELECT * FROM dishes WHERE id=? AND chef_id=? AND active=1', String(input.dish_id), c.id) || fail('Dish not found.', 404) : null;
   const caption = clean(input.caption, 280) || fail('Write a caption.');
-  const photo = /^https:\/\//.test(input.photo || '') ? clean(input.photo, 400) : '';
+  const photo = photoRef(input.photo);
   await db.run('INSERT INTO posts(id,chef_id,dish_id,caption,photo,verified,created_at) VALUES(?,?,?,?,?,0,?)', id(), c.id, dish?.id || null, caption, photo, stampOf(now));
   return await db.all('SELECT * FROM posts WHERE chef_id=? ORDER BY created_at DESC', c.id);
 }
@@ -1285,10 +1396,12 @@ export async function createPost(db, user, input, now = Date.now()) {
 export async function opsBoard(db, user, now = Date.now()) {
   requireRole(user, 'ops');
   await sweepOffers(db, now);
+  const pilotFunnel = await funnel(db, now);
   const today = localToday(now);
   const stats = new Map((await db.all('SELECT * FROM chef_stats')).map(r => [r.chef_id, r]));
   const dishCounts = new Map((await db.all('SELECT chef_id, COUNT(*) n FROM dishes WHERE active=1 GROUP BY chef_id')).map(r => [r.chef_id, r.n]));
   return {
+    funnel: pilotFunnel,
     issues: await db.all(`SELECT i.*, v.date, v.start_min, h.name household_name FROM issues i JOIN visits v ON v.id=i.visit_id JOIN households h ON h.id=v.household_id
       WHERE i.status='open' ORDER BY CASE i.priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 ELSE 2 END, i.created_at`),
     uncovered: await db.all(`SELECT v.*, h.name household_name, h.neighborhood,

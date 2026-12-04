@@ -17,34 +17,37 @@ with sync_playwright() as p:
         return pg
     toast = lambda pg, text: expect(pg.locator('.toast')).to_contain_text(text, timeout=10000)
 
-    # 0. Visitor on a phone: search from the home page, browse chefs, open one, then get started.
+    # 0. Visitor on a phone: search, browse, open a chef, take the quiz (no account), see matches with prices.
     pg = page_as(None, 390)
     pg.select_option('.service-select select', 'meal_prep_dinner')
     pg.get_by_role('button', name='See chefs and prices').click()
     pg.wait_for_selector('.chef-grid .chef-tile')
     assert 'service=meal_prep_dinner' in pg.url, pg.url
+    pg.select_option('.search-card select >> nth=1', 'glen-park'); pg.get_by_role('button', name='Update').click(); pg.wait_for_timeout(800)
     pg.locator('.chef-grid .chef-tile').first.click(); pg.wait_for_selector('text=Book a trial visit')
-    pg.get_by_role('link', name='Book a trial visit').click()
-    expect(pg.get_by_role('button', name='Create account', exact=True).first).to_have_attribute('aria-pressed', 'true')
-    print('0 visitor search -> browse -> chef -> get started: ok')
-
-    # 1. New household: sign up, profile, match, book a trial.
-    pg.fill('input[name=name] >> nth=-1', 'Lee Family'); pg.fill('input[name=email] >> nth=-1', f'lee{int(time.time())}@example.com')
-    pg.locator('form').get_by_role('button', name='Create account').click()
-    pg.wait_for_selector('text=Tell us what you eat')
-    pg.fill('input[name=name]', 'The Lee family')
-    pg.select_option('select[name=neighborhood]', 'glen-park')
+    pg.get_by_role('link', name='Book a trial visit').click(); pg.wait_for_selector('text=Find your chef')
     pg.locator('.check-chip:has-text("sesame")').first.click()
-    pg.get_by_role('button', name='Save and see my matches').click()
+    pg.get_by_role('button', name='See my matches').click()
     pg.wait_for_selector('.match', timeout=15000)
     names = pg.locator('.tc-card__name').all_inner_texts()
-    assert 'Kenji Morita' not in names, 'sesame allergy must hide chefs not trained for it'
+    assert 'Kenji Morita' not in names, 'sesame allergy must hide chefs not set up for it'
+    assert pg.locator('.match .price-line').count() > 0, 'guests see prices'
+    print('0 visitor search -> browse -> chef -> quiz -> matches with prices (no account): ok')
+
+    # 1. Book from the quiz: create an account, answers become the profile (no second form), land on the chef, book.
+    pg.locator('.match').first.get_by_role('button', name='Book one trial').click()
+    expect(pg.get_by_role('button', name='Create account', exact=True).first).to_have_attribute('aria-pressed', 'true')
+    pg.fill('input[name=name] >> nth=-1', 'Lee Family'); pg.fill('input[name=email] >> nth=-1', f'lee{int(time.time())}@example.com')
+    pg.locator('form').get_by_role('button', name='Create account').click()
+    pg.wait_for_selector('.match', timeout=15000)
+    assert '/match' in pg.url and 'chef=' in pg.url, pg.url
+    assert pg.locator('text=Tell us what you eat').count() == 0, 'quiz answers should skip the profile form'
     pg.locator('.match', has=pg.get_by_role('button', name='Book one trial')).first.get_by_role('button', name='Book one trial').click()
     pg.fill('dialog[open] input[name=address]', '1 Example St')
     pg.get_by_role('button', name='Book trial').click()
     toast(pg, 'Trial booked'); pg.wait_for_selector('.tc-steps')
     assert '/visit/' in pg.url
-    print('1 household signup + trial: ok')
+    print('1 quiz -> account (profile saved from quiz) -> trial: ok')
 
     # 2. Chef proposes a menu with an allergen blocked; household approves.
     pg = page_as('Maya Okafor')

@@ -5,7 +5,7 @@ import {useEffect} from 'react';
 import {Bell} from 'lucide-react';
 import {AppProvider, useApp, api, timeOf, dateLabel, rememberReturn, initials} from './lib';
 import {Avatar, Button, Empty, Loading} from './ui';
-import {Landing, LoginLink, BrowseChefs, SignIn, CookPage} from './views/Guest';
+import {Landing, LoginLink, BrowseChefs, SignIn, CookPage, GuestStart} from './views/Guest';
 import {HouseholdHome, Match, Playbook} from './views/Household';
 import {ChefHome, Availability, ChefProfile} from './views/Chef';
 import {OpsHome} from './views/Ops';
@@ -60,6 +60,7 @@ function Route({path, role}: {path: string, role: string}) {
   if (a === 'chef' && b) return <PublicChef id={b} />;
   if (a === 'chefs') return <BrowseChefs />;
   if (a === 'cook') return <CookPage />;
+  if (a === 'start') return role === 'household' ? <Match /> : <GuestStart />;
   if ((a === 'signin' || a === 'join') && role === 'guest') return <SignIn key={a} chef={a === 'join'} />;
   if (a === 'visit' && b) return role === 'guest' ? <SignInFirst path={path} /> : <Visit id={b} />;
   const views: Record<string, Record<string, () => React.ReactNode>> = {

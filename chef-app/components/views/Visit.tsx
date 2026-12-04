@@ -156,12 +156,13 @@ function RateCard({v, onDone}: {v: any, onDone: (m: string) => Promise<void>}) {
   const {run} = useApp();
   return <Card as="form" onSubmit={async (e: any) => {
     e.preventDefault(); const f = formData(e.currentTarget);
-    await run(() => api(`visits/${v.id}/rate`, {method: 'POST', body: {rating: Number(f.rating), review: f.review, share_consent: !!f.share_consent, version: v.version}}));
+    await run(() => api(`visits/${v.id}/rate`, {method: 'POST', body: {rating: Number(f.rating), review: f.review, review_public: !!f.review_public, share_consent: !!f.share_consent, version: v.version}}));
     await onDone('Thanks for rating.');
   }}><h2 className="section-title">How was {firstName(v.chef.name)}'s cooking?</h2>
     <div className="tc-slots" role="radiogroup" aria-label="Rating">{[5, 4, 3, 2, 1].map(n => <label key={n} className="check-chip"><input type="radio" name="rating" value={n} defaultChecked={n === 5} />
       <span><Star className="tc-icon-sm" aria-hidden="true" fill="currentColor" style={{marginRight: 4}} />{n}</span></label>)}</div>
-    <Field label="Review (optional)"><textarea name="review" maxLength={500} /></Field>
+    <Field label="Review (optional)"><textarea name="review" maxLength={500} placeholder="What did you love? What would you change?" /></Field>
+    <label className="check-line"><input type="checkbox" name="review_public" defaultChecked /> Show my review on {firstName(v.chef.name)}'s profile. We show only your neighborhood and the month, never your name.</label>
     <label className="check-line"><input type="checkbox" name="share_consent" /> Let {firstName(v.chef.name)} show these dishes on their profile. No names, faces or photos of your home.</label>
     <button className="tc-btn tc-btn--primary" style={{marginTop: 8}}>Submit rating</button></Card>;
 }

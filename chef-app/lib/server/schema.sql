@@ -126,6 +126,19 @@ CREATE TABLE IF NOT EXISTS notifications (
   created_at text NOT NULL, read_at text, emailed_at text);
 CREATE INDEX IF NOT EXISTS notifications_user ON notifications(user_id, created_at);
 CREATE INDEX IF NOT EXISTS notifications_unread ON notifications(user_id, read_at);
+ALTER TABLE visits ADD COLUMN IF NOT EXISTS review_public integer NOT NULL DEFAULT 0;
+ALTER TABLE dishes ADD COLUMN IF NOT EXISTS photo text NOT NULL DEFAULT '';
+-- Uploaded pictures (chef portraits, dish and post photos), resized in the browser before upload.
+-- Kept in Postgres for the pilot; move to object storage (Cloudflare R2) before volume grows.
+CREATE TABLE IF NOT EXISTS photos (
+  id text PRIMARY KEY, owner_id text NOT NULL REFERENCES users(id), mime text NOT NULL, bytes bytea NOT NULL,
+  size integer NOT NULL, created_at text NOT NULL);
+CREATE INDEX IF NOT EXISTS photos_owner ON photos(owner_id, created_at);
+-- First-party product analytics: anonymous funnel events, no names, emails or free text.
+CREATE TABLE IF NOT EXISTS analytics_events (
+  id text PRIMARY KEY, name text NOT NULL, anon_id text NOT NULL, user_id text, role text, path text NOT NULL DEFAULT '',
+  props jsonb NOT NULL DEFAULT '{}', created_at text NOT NULL);
+CREATE INDEX IF NOT EXISTS analytics_name_time ON analytics_events(name, created_at);
 CREATE TABLE IF NOT EXISTS posts (
   id text PRIMARY KEY, chef_id text NOT NULL REFERENCES chefs(id), visit_id text REFERENCES visits(id),
   dish_id text REFERENCES dishes(id), caption text NOT NULL, photo text NOT NULL DEFAULT '', verified integer NOT NULL DEFAULT 0,

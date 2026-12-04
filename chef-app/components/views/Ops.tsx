@@ -48,6 +48,12 @@ export function OpsHome() {
       <div className="metric"><strong>{money(m.platform_revenue)}</strong><span>Net fees of {money(m.gross_booking_value)} · {money(m.absorbed)} absorbed</span></div>
       <div className="metric"><strong>{m.avg_rating ? m.avg_rating.toFixed(1) : '—'}</strong><span>Average rating</span></div>
     </div>
+    {o.funnel && <Card style={{marginTop: 16}}><h2 className="section-title">Pilot funnel, last {o.funnel.days} days</h2>
+      <p className="muted" style={{marginTop: -4}}>The first four steps count browsers that sent page events. The rest count real records, which include people who skipped earlier steps (for example, signing up straight from the sign-in page). So a step can be higher than the one before it; those show “—”. Small numbers swing a lot, so read the counts first.</p>
+      <div className="table-wrap"><table className="data funnel"><thead><tr><th>Step</th><th>Count</th><th>From the step before</th></tr></thead><tbody>
+        {o.funnel.steps.map((st: any, i: number) => { const prev = i ? o.funnel.steps[i - 1].n : null;
+          return <tr key={st.label}><td>{st.label}</td><td>{st.n}</td><td>{prev && st.n <= prev ? `${Math.round(100 * st.n / prev)}%` : '—'}</td></tr>; })}
+      </tbody></table></div></Card>}
     <div className="cols cols--even" style={{marginTop: 16}}>
       <Card><h2 className="section-title">Visits without a chef</h2>{o.uncovered.length ? <ul className="list list--flush">{o.uncovered.map((v: any) => <li key={v.id} className="spread">
         <div><strong>{v.household_name}</strong> · {dateLabel(v.date)} {clock(v.start_min)}

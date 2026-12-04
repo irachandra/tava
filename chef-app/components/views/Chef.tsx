@@ -4,7 +4,7 @@ import {Check} from 'lucide-react';
 import {useState} from 'react';
 import {TIERS, ACTIVE_STATES, clock} from '../../lib/domain.mjs';
 import {api, dateLabel, dollarsToCents, formData, hood, plural, timeOf, timeToMin, useApp} from '../lib';
-import {Allergen, Button, Card, Checks, CoverStatus, Empty, Field, FormError, LinkButton, Pill, VisitRow} from '../ui';
+import {Allergen, Button, Card, Checks, CoverStatus, Empty, Field, FormError, LinkButton, Pill, PhotoPicker, VisitRow} from '../ui';
 
 function ChefForm({c = {} as any}: {c?: any}) {
   const {boot, run, refresh} = useApp();
@@ -112,6 +112,7 @@ export function Availability() {
 export function ChefProfile() {
   const {boot, run, refresh} = useApp();
   const [dishError, setDishError] = useState('');
+  const [postPhoto, setPostPhoto] = useState('');
   const c = boot.chef;
   if (!c) return <Empty title="Set up your profile first" action={<LinkButton href="/" kind="primary">Set up</LinkButton>} />;
   const cat = boot.catalog;
@@ -121,7 +122,9 @@ export function ChefProfile() {
     <div className="cols">
       <div className="stack">
         <Card><h2 className="section-title">Dishes</h2>
-          {c.dishes.length ? <ul className="list list--flush">{c.dishes.map((d: any) => <li key={d.id} className="spread"><div>
+          {c.dishes.length ? <ul className="list list--flush">{c.dishes.map((d: any) => <li key={d.id} className="spread dish-row">
+            <PhotoPicker label="photo" name={d.name} current={d.photo} onUploaded={async url => { await run(() => api(`dishes/${d.id}/photo`, {method: 'POST', body: {photo: url}}), 'Dish photo saved.'); await refresh(); }} />
+            <div style={{flex: 1}}>
             <strong>{d.name}</strong> {d.times_cooked > 0 && <span className="tc-badge"><Check className="tc-icon-sm" aria-hidden="true" />Cooked {d.times_cooked}×</span>}
             <div className="muted" style={{fontSize: 13}}>{d.cuisine} · {d.tags.join(', ') || 'no diet tags'}</div>
             {d.allergens.length > 0 && <div className="row" style={{marginTop: 6}}>{d.allergens.map((x: string) => <Allergen key={x} name={x} />)}</div>}</div>
@@ -139,14 +142,20 @@ export function ChefProfile() {
             <button className="tc-btn tc-btn--secondary">Add dish</button></form></Card>
         <Card as="form" onSubmit={async (e: any) => {
           e.preventDefault(); const form = e.currentTarget;
-          if (await run(() => api('posts', {method: 'POST', body: formData(form)}), 'Posted.').catch(() => null)) form.reset();
+          if (await run(() => api('posts', {method: 'POST', body: {...formData(form), photo: postPhoto}}), 'Posted.').catch(() => null)) { form.reset(); setPostPhoto(''); }
         }}><h2 className="section-title">Post to your portfolio</h2>
-          <p className="muted">Posts from rated visits are marked verified and show first.</p>
+          <p className="muted">Posts from rated visits are marked verified and show first. Only photos of your food: no clients, faces or their homes.</p>
+          <PhotoPicker label="photo" current={postPhoto} onUploaded={async url => setPostPhoto(url)} />
           <Field label="Dish"><select name="dish_id"><option value="">(none)</option>{c.dishes.map((d: any) => <option key={d.id} value={d.id}>{d.name}</option>)}</select></Field>
           <Field label="Caption"><input type="text" name="caption" required maxLength={280} /></Field>
           <button className="tc-btn tc-btn--secondary">Post</button></Card>
       </div>
-      <Card><h2 className="section-title">Profile</h2><ChefForm c={c} /></Card>
+      <div className="stack">
+        <Card><h2 className="section-title">Your photo</h2>
+          <p className="muted">A clear, friendly photo of you. Clients book people they can picture in their kitchen.</p>
+          <PhotoPicker label="your photo" shape="round" current={c.photo} onUploaded={async url => { await run(() => api('chef/photo', {method: 'POST', body: {photo: url}}), 'Photo saved.'); await refresh(); }} /></Card>
+        <Card><h2 className="section-title">Profile</h2><ChefForm c={c} /></Card>
+      </div>
     </div>
   </>;
 }

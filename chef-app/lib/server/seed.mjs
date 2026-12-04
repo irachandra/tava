@@ -151,6 +151,8 @@ export async function seed(db, now = Date.now()) {
       soonDate, soonMin, q.minutes, hana.rate, q.labor, q.fee, q.reliabilityFee, q.groceryDeposit, Math.round(q.groceryDeposit * 1.2), j(menu), 'seed-soon', t, t, slotStart(soonDate, soonMin));
     await db.run("INSERT INTO events(id,visit_id,actor_id,actor_name,kind,message,created_at) VALUES(?,?,?,?,'menu_approved','Menu approved.',?)", id(), vid, chen.user.id, chen.person, t);
   });
+  // Fictional demo households agreed to show their reviews, so the demo shows review quotes.
+  await db.run("UPDATE visits SET review_public=1 WHERE review<>''");
   await S.recomputeStats(db);
   return true;
 }

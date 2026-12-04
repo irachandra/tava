@@ -1,11 +1,11 @@
 'use client';
 import Link from '../AppLink';
 import {useRouter, useSearchParams} from 'next/navigation';
-import {useState} from 'react';
+import {useEffect, useState} from 'react';
 import {Check, UtensilsCrossed} from 'lucide-react';
 import {TIERS, GROCERY_MODES, DAY_NAMES, ACTIVE_STATES, NEIGHBORHOODS, money, clock, weekday} from '../../lib/domain.mjs';
-import {api, dateLabel, dollarsToCents, firstName, formData, hood, plural, uid, useApp, useLoad, peekSearch, takeReturn} from '../lib';
-import {Allergen, Avatar, Button, Card, Checks, CoverStatus, Empty, Field, FitScore, FormError, LinkButton, Pill, PriceBox, PriceLine, Stars, TrustBadges, VisitRow} from '../ui';
+import {api, dateLabel, dollarsToCents, firstName, formData, hood, plural, uid, useApp, useLoad, peekSearch, takeReturn, track} from '../lib';
+import {Allergen, Avatar, Button, Card, Checks, CoverStatus, Empty, Field, FitScore, FormError, LinkButton, Pill, PriceBox, PriceLine, ReviewQuote, Stars, TrustBadges, VisitRow} from '../ui';
 
 // ---------- Profile form (onboarding and playbook page) ----------
 // Neighborhood first (out-of-area people learn it before filling anything else), then the safety essentials,
@@ -155,6 +155,7 @@ export function Match() {
   const [m, error] = useLoad(() => api(`matches?tier=${f.tier}&grocery_mode=${f.grocery_mode}&days=${f.days.join(',')}&from=${from}&to=${to}`), [f.tier, f.grocery_mode, f.window, f.days.join(',')]);
   if (!h) return <Empty title="Tell us about your household first" action={<LinkButton href="/" kind="primary">Start</LinkButton>} />;
   const set = (patch: any) => { const next = {...f, ...patch}; cache.matchFilters = next; setF(next); setShowAll(false); };
+  useEffect(() => { if (m && !m.waitlisted) track('matches_view', {source: 'account', results: String(m.results.length)}); }, [!!m]); // eslint-disable-line react-hooks/exhaustive-deps
   if (m?.waitlisted) return <Card><h1 className="t-title">We're not in {m.neighborhood} yet</h1><p className="muted" style={{marginTop: 8}}>You're on the waitlist. The pilot covers Noe Valley, Glen Park and Bernal Heights so every household has a backup chef nearby.</p></Card>;
   // A chef they picked before signing up goes first, so they land where they left off.
   const ordered = m ? (wanted ? [...m.results.filter((r: any) => r.chef.id === wanted), ...m.results.filter((r: any) => r.chef.id !== wanted)] : m.results) : [];
@@ -182,14 +183,17 @@ export function Match() {
   </>;
 }
 
-function ChefMatch({r, best, chosen = false, m}: {r: any, best: boolean, chosen?: boolean, m: any}) {
+// onGuest: a visitor without an account. Booking buttons hand off to sign-up instead of opening a sheet.
+export function ChefMatch({r, best, chosen = false, m, onGuest}: {r: any, best: boolean, chosen?: boolean, m: any, onGuest?: (r: any) => void}) {
   const {boot, run, openModal, closeModal, go} = useApp();
   const [slot, setSlot] = useState(0);
   const q = r.quote, first = firstName(r.chef.name), picked = r.openings[slot];
-  const addressFields = boot.household.address ? null : <>
+  const addressFields = boot.household?.address ? null : <>
     <Field label="Address where your chef will cook"><input type="text" name="address" required maxLength={160} autoComplete="street-address" /></Field>
     <Field label="Access notes" hint="Gate codes, parking. Only your chef sees these."><input type="text" name="access_notes" maxLength={300} /></Field></>;
   const bookTrial = () => {
+    if (onGuest) return onGuest(r);
+    track('booking_sheet_open', {chef_id: r.chef.id, kind: 'trial'});
     const key = uid();  // one key per sheet: a double submit can't book twice
     openModal({title: 'Book a trial visit', submitLabel: 'Book trial', body: <>
       <p>{(TIERS as any)[m.tier].name} with <strong>{r.chef.name}</strong> on <strong>{dateLabel(picked.date)} at {clock(picked.start_min)}</strong>.</p>
@@ -203,6 +207,8 @@ function ChefMatch({r, best, chosen = false, m}: {r: any, best: boolean, chosen?
       }});
   };
   const startPlan = () => {
+    if (onGuest) return onGuest(r);
+    track('booking_sheet_open', {chef_id: r.chef.id, kind: 'plan'});
     const key = uid();
     const others = m.results.filter((x: any) => x.chef.id !== r.chef.id);
     openModal({title: 'Start a weekly plan', submitLabel: 'Start plan', body: <>
@@ -221,15 +227,18 @@ function ChefMatch({r, best, chosen = false, m}: {r: any, best: boolean, chosen?
   const verified = r.chef.dishes.filter((d: any) => d.times_cooked > 0);
   const tiles = [...verified, ...r.chef.dishes.filter((d: any) => !d.times_cooked)].slice(0, 3);
   return <article className={'card match' + (chosen ? ' match--picked' : '')}>
-    <div className="photos" aria-hidden="true">{[0, 1, 2].map(i => <div key={i}>{tiles[i] ? <span>{tiles[i].times_cooked > 0 && i === 0 && <span className="tile-verified">Cooked {tiles[i].times_cooked}×</span>}
-      <UtensilsCrossed className="tc-icon" />{tiles[i].name}</span> : <UtensilsCrossed className="tc-icon" />}</div>)}</div>
+    <div className="photos" aria-hidden="true">{[0, 1, 2].map(i => <div key={i} className={tiles[i]?.photo ? 'has-photo' : ''}>{tiles[i] ? (tiles[i].photo
+      ? <><img src={tiles[i].photo} alt="" loading="lazy" />{tiles[i].times_cooked > 0 && i === 0 && <span className="tile-verified">Cooked {tiles[i].times_cooked}×</span>}<span className="photo-caption">{tiles[i].name}</span></>
+      : <span>{tiles[i].times_cooked > 0 && i === 0 && <span className="tile-verified">Cooked {tiles[i].times_cooked}×</span>}
+      <UtensilsCrossed className="tc-icon" />{tiles[i].name}</span>) : <UtensilsCrossed className="tc-icon" />}</div>)}</div>
     <div className="match__body">
-      <div className="match__head"><Avatar name={r.chef.name} />
+      <div className="match__head"><Avatar name={r.chef.name} photo={r.chef.photo} />
         <div className="match__who"><div className="row" style={{gap: 8}}><h2 className="tc-card__name">{r.chef.name}</h2>{chosen && <span className="tc-badge tc-badge--brand">The chef you picked</span>}{best && <span className="tc-badge tc-badge--brand">Best match</span>}</div>
           <p className="tc-card__meta">{money(r.chef.hourly_rate)}/hr · {hood(r.chef.home_neighborhood)} · <Stars rating={r.stats.rating} n={r.stats.reviews} /></p></div>
         <FitScore score={r.score} /></div>
       <TrustBadges chef={r.chef} stats={r.stats} />
       <ul className="tc-reasons">{r.reasons.slice(0, 3).map((x: string) => <li key={x}><Check className="tc-icon-sm" aria-hidden="true" />{x}</li>)}</ul>
+      {r.review && <ReviewQuote r={r.review} compact />}
       {r.openings.length ? <>
         <div className="tc-slots" role="group" aria-label={`Openings with ${first}`}>{r.openings.map((o: any, j: number) =>
           <button key={o.date + o.start_min} type="button" className="tc-slot" aria-pressed={j === slot} onClick={() => setSlot(j)}>{dateLabel(o.date)}<small>{clock(o.start_min)}</small></button>)}</div>
