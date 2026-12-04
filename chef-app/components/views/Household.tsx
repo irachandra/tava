@@ -1,44 +1,59 @@
 'use client';
 import Link from '../AppLink';
-import {useRouter} from 'next/navigation';
+import {useRouter, useSearchParams} from 'next/navigation';
 import {useState} from 'react';
 import {Check, UtensilsCrossed} from 'lucide-react';
-import {TIERS, GROCERY_MODES, DAY_NAMES, ACTIVE_STATES, money, clock, weekday} from '../../lib/domain.mjs';
-import {api, dateLabel, dollarsToCents, firstName, formData, hood, plural, uid, useApp, useLoad} from '../lib';
-import {Allergen, Avatar, Button, Card, Checks, CoverStatus, Empty, Field, FitScore, LinkButton, Pill, Stars, TrustBadges, VisitRow} from '../ui';
+import {TIERS, GROCERY_MODES, DAY_NAMES, ACTIVE_STATES, NEIGHBORHOODS, money, clock, weekday} from '../../lib/domain.mjs';
+import {api, dateLabel, dollarsToCents, firstName, formData, hood, plural, uid, useApp, useLoad, peekSearch, takeReturn} from '../lib';
+import {Allergen, Avatar, Button, Card, Checks, CoverStatus, Empty, Field, FitScore, FormError, LinkButton, Pill, PriceBox, PriceLine, Stars, TrustBadges, VisitRow} from '../ui';
 
 // ---------- Profile form (onboarding and playbook page) ----------
+// Neighborhood first (out-of-area people learn it before filling anything else), then the safety essentials,
+// then everything optional folded away. A new profile starts from what they already searched for.
 export function HouseholdForm({h = {} as any, onSaved}: {h?: any, onSaved: (had: boolean) => void}) {
   const {boot, run, refresh} = useApp();
   const c = boot.catalog;
+  const searched = h.id ? {} : peekSearch();
+  const [hoodKey, setHood] = useState<string>(h.neighborhood || (NEIGHBORHOODS as any)[searched.neighborhood || '']?.pilot && searched.neighborhood || 'noe-valley');
+  const [error, setError] = useState('');
+  const outside = !(NEIGHBORHOODS as any)[hoodKey]?.pilot;
+  const tierDefault = h.tier || ((TIERS as any)[searched.service || ''] ? searched.service : 'meal_prep');
   return <form onSubmit={async e => {
-    e.preventDefault();
+    e.preventDefault(); setError('');
     const f = formData(e.currentTarget);
     const body = {...f, version: f.version === '' ? null : Number(f.version), people: Number(f.people), budget: f.budget_dollars ? dollarsToCents(f.budget_dollars) : 0};
     const had = !!boot.household;
-    await run(() => api('household', {method: 'PUT', body}), had ? 'Saved.' : 'Saved. Here are your matches.').catch(() => null) && (await refresh(), onSaved(had));
+    await run(() => api('household', {method: 'PUT', body}), had ? 'Saved.' : (outside ? "Saved. You're on the waitlist." : 'Saved. Here are your matches.'), setError).catch(() => null) && (await refresh(), onSaved(had));
   }}>
     <input type="hidden" name="version" value={h.version ?? ''} />
+    <Field label="Your neighborhood"><select name="neighborhood" value={hoodKey} onChange={e => setHood(e.target.value)}>
+      {Object.entries(c.neighborhoods).map(([k, n]: any) => <option key={k} value={k}>{n.name}{n.pilot ? '' : ' (waitlist)'}</option>)}</select></Field>
+    {outside && !h.id && <div style={{margin: '-4px 0 16px'}}><CoverStatus tone="waiting" title="We're not cooking there yet">The pilot covers Noe Valley, Glen Park and Bernal Heights. Add your name below and we'll email you when we open near you. The rest is optional.</CoverStatus></div>}
     <div className="grid2">
-      <Field label="Household name"><input type="text" name="name" required maxLength={80} defaultValue={h.name || ''} placeholder="The Park family" /></Field>
-      <Field label="Neighborhood"><select name="neighborhood" defaultValue={h.neighborhood || 'noe-valley'}>
-        {Object.entries(c.neighborhoods).map(([k, n]: any) => <option key={k} value={k}>{n.name}{n.pilot ? '' : ' (waitlist)'}</option>)}</select></Field>
-      <Field label="People to cook for"><input type="number" name="people" min={1} max={20} required defaultValue={h.people || 2} /></Field>
-      <Field label="Weekly budget" hint="Including groceries. Optional."><input type="number" name="budget_dollars" min={0} step={10} inputMode="numeric" placeholder="$" defaultValue={h.budget ? h.budget / 100 : ''} /></Field>
+      <Field label="Your name" hint="Or a household name, shown to your chef."><input type="text" name="name" required maxLength={80} defaultValue={h.name || boot.user?.name || ''} placeholder="Alex Chen" autoComplete="name" /></Field>
+      <Field label="People to cook for"><input type="number" name="people" min={1} max={20} required defaultValue={h.people || 1} /></Field>
     </div>
-    <fieldset><legend>Allergies <span className="muted">· chefs must be trained for every one</span></legend><Checks name="allergies" options={c.allergens} selected={h.allergies} /></fieldset>
-    <fieldset><legend>Diets</legend><Checks name="diets" options={c.diets} selected={h.diets} /></fieldset>
-    <fieldset><legend>Cuisines you love</legend><Checks name="cuisines" options={c.cuisines} selected={h.cuisines} /></fieldset>
+    <fieldset><legend>Allergies <span className="muted">· we only show chefs set up for every one</span></legend><Checks name="allergies" options={c.allergens} selected={h.allergies} /></fieldset>
+    <fieldset><legend>Your goals <span className="muted">· optional, shared with your chef</span></legend><Checks name="goals" options={c.goals || []} selected={h.goals} /></fieldset>
+    <fieldset><legend>Diets <span className="muted">· chefs must cook every one you pick</span></legend><Checks name="diets" options={c.diets} selected={h.diets} /></fieldset>
     <fieldset><legend>Service you want most</legend><div className="choice-cards">{Object.entries(c.tiers).map(([k, t]: any) =>
-      <label key={k} className="choice"><input type="radio" name="tier" value={k} defaultChecked={(h.tier || 'meal_prep') === k} /><div><strong>{t.name}</strong><span>{t.blurb}</span></div></label>)}</div></fieldset>
-    <Field label="Groceries"><select name="grocery_mode" defaultValue={h.grocery_mode || 'chef_shops'}>{Object.entries(c.groceryModes).map(([k, g]: any) => <option key={k} value={k}>{g.name}: {g.blurb}</option>)}</select></Field>
-    <Field label="Dislikes"><input type="text" name="dislikes" maxLength={300} defaultValue={h.dislikes || ''} placeholder="Cilantro, very spicy food" /></Field>
-    <Field label="Kitchen notes" hint="Shared with your chef and any backup."><textarea name="kitchen_notes" maxLength={500} defaultValue={h.kitchen_notes || ''} /></Field>
+      <label key={k} className="choice"><input type="radio" name="tier" value={k} defaultChecked={tierDefault === k} /><div><strong>{t.name}</strong><span>{t.blurb}{t.mealsPerPerson ? ` About ${t.mealsPerPerson} meals per person.` : ''}</span></div></label>)}</div></fieldset>
+    <details className="more-prefs" open={!!h.id}>
+      <summary>More preferences <span className="muted">(optional: cuisines, groceries, budget, kitchen notes)</span></summary>
+      <fieldset><legend>Cuisines you love</legend><Checks name="cuisines" options={c.cuisines} selected={h.cuisines} /></fieldset>
+      <div className="grid2">
+        <Field label="Groceries"><select name="grocery_mode" defaultValue={h.grocery_mode || 'chef_shops'}>{Object.entries(c.groceryModes).map(([k, g]: any) => <option key={k} value={k}>{g.name}: {g.blurb}</option>)}</select></Field>
+        <Field label="Weekly budget" hint="Including groceries."><input type="number" name="budget_dollars" min={0} step={10} inputMode="numeric" placeholder="$" defaultValue={h.budget ? h.budget / 100 : ''} /></Field>
+      </div>
+      <Field label="Dislikes"><input type="text" name="dislikes" maxLength={300} defaultValue={h.dislikes || ''} placeholder="Cilantro, very spicy food" /></Field>
+      <Field label="Kitchen notes" hint="Shared with your chef and any backup."><textarea name="kitchen_notes" maxLength={500} defaultValue={h.kitchen_notes || ''} placeholder="Small kitchen, induction stove, glass containers in the top cupboard" /></Field>
+    </details>
     {h.id ? <div className="grid2">
       <Field label="Address" hint="Only your assigned chef and our team see this."><input type="text" name="address" maxLength={160} autoComplete="street-address" defaultValue={h.address || ''} /></Field>
       <Field label="Access notes" hint="Only your assigned chef sees these."><input type="text" name="access_notes" maxLength={300} defaultValue={h.access_notes || ''} /></Field>
     </div> : <p className="muted" style={{fontSize: 14}}>We'll ask for your address when you book, not before.</p>}
-    <button className="tc-btn tc-btn--primary">{h.id ? 'Save profile' : 'Save and see my matches'}</button>
+    <FormError message={error} />
+    <button className="tc-btn tc-btn--primary">{h.id ? 'Save profile' : outside ? 'Join the waitlist' : 'Save and see my matches'}</button>
   </form>;
 }
 
@@ -48,8 +63,8 @@ export function HouseholdHome() {
   const router = useRouter();
   const h = boot.household;
   if (!h) return <div style={{maxWidth: 760, margin: '0 auto'}}>
-    <div className="page-head"><div><h1 className="t-display">Tell us about your household</h1><p>Two minutes. Allergies are a hard filter: we only show chefs trained for every one.</p></div></div>
-    <Card><HouseholdForm onSaved={() => router.push('/match')} /></Card></div>;
+    <div className="page-head"><div><h1 className="t-display">Tell us what you eat</h1><p>About a minute. Allergies are a hard filter: we only show chefs set up for every one.</p></div></div>
+    <Card><HouseholdForm onSaved={() => router.push(takeReturn() || '/match')} /></Card></div>;
   const upcoming = boot.visits.filter((v: any) => ACTIVE_STATES.includes(v.status));
   const past = boot.visits.filter((v: any) => !ACTIVE_STATES.includes(v.status)).reverse();
   const plan = boot.plans.find((p: any) => p.status !== 'ended');
@@ -97,7 +112,7 @@ function PlanCard({plan}: {plan: any}) {
   const change = (op: 'pause' | 'resume' | 'end') => {
     const words = {pause: ['Pause plan', 'Visits more than 48 hours away are cancelled at no charge. Visits inside 48 hours stay on, so your chef is paid.'],
       resume: ['Resume plan', 'We\'ll book your next 4 visits with the same chef.'], end: ['End plan', 'Visits more than 48 hours away are cancelled at no charge. This can\'t be undone.']}[op];
-    openModal({title: words[0], body: <p>{words[1]}</p>, submitLabel: words[0], danger: op === 'end', submit: async () => {
+    openModal({title: words[0], body: <p>{words[1]}</p>, submitLabel: words[0], cancelLabel: op === 'resume' ? 'Not now' : 'Keep plan', danger: op === 'end', submit: async () => {
       const r = await run(() => api(`plans/${plan.id}/${op}`, {method: 'POST', body: {}}));
       closeModal(); await refresh();
       toast(r.kept?.length ? `Done. ${r.kept.map(dateLabel).join(', ')} stays on (inside 48 hours).` : 'Done.');
@@ -131,6 +146,8 @@ const WINDOWS: Record<string, [string, number, number]> = {any: ['Any time', 0, 
 
 export function Match() {
   const {boot, cache} = useApp();
+  const params = useSearchParams();
+  const wanted = params?.get('chef') || '';
   const h = boot.household;
   const [f, setF] = useState(() => cache.matchFilters || {tier: h?.tier, grocery_mode: h?.grocery_mode, window: 'any', days: [] as number[]});
   const [showAll, setShowAll] = useState(false);
@@ -139,10 +156,14 @@ export function Match() {
   if (!h) return <Empty title="Tell us about your household first" action={<LinkButton href="/" kind="primary">Start</LinkButton>} />;
   const set = (patch: any) => { const next = {...f, ...patch}; cache.matchFilters = next; setF(next); setShowAll(false); };
   if (m?.waitlisted) return <Card><h1 className="t-title">We're not in {m.neighborhood} yet</h1><p className="muted" style={{marginTop: 8}}>You're on the waitlist. The pilot covers Noe Valley, Glen Park and Bernal Heights so every household has a backup chef nearby.</p></Card>;
-  const shown = m ? (showAll ? m.results : m.results.slice(0, 5)) : [];
+  // A chef they picked before signing up goes first, so they land where they left off.
+  const ordered = m ? (wanted ? [...m.results.filter((r: any) => r.chef.id === wanted), ...m.results.filter((r: any) => r.chef.id !== wanted)] : m.results) : [];
+  const wantedMissing = !!(m && wanted && !m.results.some((r: any) => r.chef.id === wanted));
+  const shown = showAll ? ordered : ordered.slice(0, 5);
   return <>
     <div className="page-head"><div><h1 className="t-display">Your matches</h1>
-      <p>Safe for {h.allergies.join(', ') || 'your household'}{h.diets.length ? ` · ${h.diets.join(', ')}` : ''} · {h.people} people</p></div></div>
+      <p>Safe for {h.allergies.join(', ') || 'your allergies'}{h.diets.length ? ` · ${h.diets.join(', ')}` : ''} · {plural(h.people, 'person', 'people')}. Prices include estimated groceries.</p></div></div>
+    {wantedMissing && <div style={{marginBottom: 12}}><CoverStatus tone="waiting" title="The chef you picked isn't a match for your profile">They may not cover your area or every allergy and diet you listed. Here are the chefs who do.</CoverStatus></div>}
     <div className="filters">
       <div className="filters__grid">
         <Field label="Service"><select value={f.tier} onChange={e => set({tier: e.target.value})}>{Object.entries(TIERS).map(([k, t]: any) => <option key={k} value={k}>{t.name} ({t.hours}h)</option>)}</select></Field>
@@ -152,16 +173,16 @@ export function Match() {
       <div className="field__label" style={{marginBottom: 6}}>Days that work</div>
       <div className="tc-slots" role="group" aria-label="Days that work">{[1, 2, 3, 4, 5, 6, 0].map(d =>
         <button key={d} type="button" className="tc-slot" aria-pressed={f.days.includes(d)} onClick={() => set({days: f.days.includes(d) ? f.days.filter((x: number) => x !== d) : [...f.days, d]})}>{DAY_NAMES[d].slice(0, 3)}</button>)}</div>
-      {m?.excluded > 0 && <p className="muted" style={{fontSize: 14, margin: 0}}>{plural(m.excluded, 'chef')} hidden: wrong area, service, allergy training or diet.</p>}
+      {m?.excluded > 0 && <p className="muted" style={{fontSize: 14, margin: 0}}>{plural(m.excluded, 'chef')} hidden: they don't cover your area, service, allergies or diet.</p>}
     </div>
     {error ? <Empty title="Couldn't load matches">{error}</Empty> : !m ? <div className="stack"><div className="skeleton" /><div className="skeleton" /></div>
       : !m.results.length ? <Empty title="No chefs fit yet">Try another service or more days. Allergies always stay a hard filter.</Empty>
-      : <div className="stack">{shown.map((r: any, i: number) => <ChefMatch key={r.chef.id} r={r} best={i === 0} m={m} />)}
+      : <div className="stack">{shown.map((r: any, i: number) => <ChefMatch key={r.chef.id} r={r} best={i === 0 && r.chef.id !== wanted} chosen={!!wanted && r.chef.id === wanted} m={m} />)}
         {m.results.length > shown.length && <div style={{textAlign: 'center'}}><Button onClick={() => setShowAll(true)}>Show {plural(m.results.length - shown.length, 'more chef')}</Button></div>}</div>}
   </>;
 }
 
-function ChefMatch({r, best, m}: {r: any, best: boolean, m: any}) {
+function ChefMatch({r, best, chosen = false, m}: {r: any, best: boolean, chosen?: boolean, m: any}) {
   const {boot, run, openModal, closeModal, go} = useApp();
   const [slot, setSlot] = useState(0);
   const q = r.quote, first = firstName(r.chef.name), picked = r.openings[slot];
@@ -174,9 +195,8 @@ function ChefMatch({r, best, m}: {r: any, best: boolean, m: any}) {
       <p>{(TIERS as any)[m.tier].name} with <strong>{r.chef.name}</strong> on <strong>{dateLabel(picked.date)} at {clock(picked.start_min)}</strong>.</p>
       <p className="muted">One visit to see if it's a fit. Afterwards you can start a weekly plan with {first}.</p>
       {addressFields}
-      <label className="check-line"><input type="checkbox" name="reliability" /> Add a guaranteed backup for this visit ({money(2000)})</label>
-      <p className="t-price">{money(q.total - q.reliabilityFee)}</p>
-      <p className="muted" style={{fontSize: 14}}>Includes a {money(q.groceryDeposit)} grocery deposit, trued up to receipts. Pilot: no card is charged.</p></>,
+      <PriceBox q={q} backupDefault={false} />
+      <p className="muted" style={{fontSize: 14}}>Free cancellation up to 48 hours before. Pilot: no card is charged in the app yet.</p></>,
       submit: async f => {
         const v = await run(() => api('trials', {method: 'POST', body: {chef_id: r.chef.id, tier: m.tier, grocery_mode: m.grocery_mode, date: picked.date, start_min: picked.start_min, reliability: !!f.reliability, address: f.address, access_notes: f.access_notes, request_key: key}}));
         closeModal(); await go(`/visit/${v.id}`, `Trial booked. ${first} will send a menu for you to approve.`);
@@ -188,12 +208,11 @@ function ChefMatch({r, best, m}: {r: any, best: boolean, m: any}) {
     openModal({title: 'Start a weekly plan', submitLabel: 'Start plan', body: <>
       <p><strong>{r.chef.name}</strong> · {(TIERS as any)[m.tier].name} · {DAY_NAMES[weekday(picked.date)]}s at {clock(picked.start_min)}, starting {dateLabel(picked.date)}.</p>
       <Field label="How often"><select name="cadence"><option value="weekly">Every week</option><option value="biweekly">Every other week</option></select></Field>
-      <Field label="Backup chef" hint={`Briefed on your playbook. Steps in if ${first} can't make it.`}><select name="backup_chef_id"><option value="">Choose the best available for me</option>
+      <Field label="Backup chef" hint={`Used with the guaranteed backup below. Briefed on your playbook; steps in if ${first} can't make it.`}><select name="backup_chef_id"><option value="">Choose the best available for me</option>
         {others.map((o: any) => <option key={o.chef.id} value={o.chef.id}>{o.chef.name}</option>)}</select></Field>
       {addressFields}
-      <label className="check-line"><input type="checkbox" name="reliability" defaultChecked /> Reliability plan ({money(2000)} per visit): a pre-briefed backup and standby chefs, same price if covered</label>
-      <p className="t-price">{money(q.total)} <span className="muted" style={{font: '400 14px/20px var(--font-sans)'}}>per visit, groceries trued up to receipts</span></p>
-      <p className="muted" style={{fontSize: 14}}>We book your next 4 visits now and keep 4 ahead. Pause or end anytime; visits within 48 hours stay on so your chef is paid.</p></>,
+      <PriceBox q={q} backupDefault={true} perVisitNote="per visit" />
+      <p className="muted" style={{fontSize: 14}}>We book your next 4 visits now and keep 4 ahead. Pause or end anytime; visits within 48 hours stay on so your chef is paid. Pilot: no card is charged in the app yet.</p></>,
       submit: async f => {
         await run(() => api('plans', {method: 'POST', body: {chef_id: r.chef.id, tier: m.tier, grocery_mode: m.grocery_mode, first_date: picked.date, start_min: picked.start_min, cadence: f.cadence, backup_chef_id: f.backup_chef_id || null, reliability: !!f.reliability, address: f.address, access_notes: f.access_notes, request_key: key}}));
         closeModal(); await go('/', `Plan started with ${first}. Your next 4 visits are booked.`);
@@ -201,12 +220,12 @@ function ChefMatch({r, best, m}: {r: any, best: boolean, m: any}) {
   };
   const verified = r.chef.dishes.filter((d: any) => d.times_cooked > 0);
   const tiles = [...verified, ...r.chef.dishes.filter((d: any) => !d.times_cooked)].slice(0, 3);
-  return <article className="card match">
+  return <article className={'card match' + (chosen ? ' match--picked' : '')}>
     <div className="photos" aria-hidden="true">{[0, 1, 2].map(i => <div key={i}>{tiles[i] ? <span>{tiles[i].times_cooked > 0 && i === 0 && <span className="tile-verified">Cooked {tiles[i].times_cooked}×</span>}
       <UtensilsCrossed className="tc-icon" />{tiles[i].name}</span> : <UtensilsCrossed className="tc-icon" />}</div>)}</div>
     <div className="match__body">
       <div className="match__head"><Avatar name={r.chef.name} />
-        <div className="match__who"><div className="row" style={{gap: 8}}><h2 className="tc-card__name">{r.chef.name}</h2>{best && <span className="tc-badge tc-badge--brand">Best match</span>}</div>
+        <div className="match__who"><div className="row" style={{gap: 8}}><h2 className="tc-card__name">{r.chef.name}</h2>{chosen && <span className="tc-badge tc-badge--brand">The chef you picked</span>}{best && <span className="tc-badge tc-badge--brand">Best match</span>}</div>
           <p className="tc-card__meta">{money(r.chef.hourly_rate)}/hr · {hood(r.chef.home_neighborhood)} · <Stars rating={r.stats.rating} n={r.stats.reviews} /></p></div>
         <FitScore score={r.score} /></div>
       <TrustBadges chef={r.chef} stats={r.stats} />
@@ -214,7 +233,7 @@ function ChefMatch({r, best, m}: {r: any, best: boolean, m: any}) {
       {r.openings.length ? <>
         <div className="tc-slots" role="group" aria-label={`Openings with ${first}`}>{r.openings.map((o: any, j: number) =>
           <button key={o.date + o.start_min} type="button" className="tc-slot" aria-pressed={j === slot} onClick={() => setSlot(j)}>{dateLabel(o.date)}<small>{clock(o.start_min)}</small></button>)}</div>
-        <div className="tc-price"><span><strong>{money(q.labor + q.fee + q.reliabilityFee)}</strong> per visit</span><span>+ groceries</span></div>
+        <PriceLine q={q} />
         <div className="match__actions"><Button kind="primary" onClick={startPlan}>Start weekly plan</Button><Button onClick={bookTrial}>Book one trial</Button></div>
       </> : <p className="muted" style={{margin: 0}}>No openings at those times. Try more days or another time of day.</p>}
       <details className="more"><summary>Menu, price breakdown and more about {first}</summary>
@@ -224,9 +243,9 @@ function ChefMatch({r, best, m}: {r: any, best: boolean, m: any}) {
         <table className="lines" style={{marginTop: 12}}><tbody>
           <tr><td>Chef labor ({(q.minutes / 60).toFixed(1)}h)</td><td>{money(q.labor)}</td></tr>
           <tr><td>Platform fee</td><td>{money(q.fee)}</td></tr>
-          <tr><td>Reliability plan (backup guarantee)</td><td>{money(q.reliabilityFee)}</td></tr>
-          {q.groceryDeposit > 0 && <tr><td>Grocery deposit <span className="muted">(trued up to receipts)</span></td><td>{money(q.groceryDeposit)}</td></tr>}
-          <tr className="total"><td>Charged per visit</td><td>{money(q.total)}</td></tr></tbody></table>
+          {q.groceryDeposit > 0 && <tr><td>Groceries <span className="muted">(estimate, billed at cost from receipts)</span></td><td>{money(q.groceryDeposit)}</td></tr>}
+          <tr className="total"><td>Estimated total per visit</td><td>{money(q.labor + q.fee + q.groceryDeposit)}</td></tr>
+          <tr><td>Optional guaranteed backup</td><td>+{money(q.reliabilityFee)}</td></tr></tbody></table>
         <Link prefetch={false} href={`/chef/${r.chef.id}`} style={{display: 'inline-block', marginTop: 8, fontWeight: 650}}>Full profile and dishes</Link>
       </details>
     </div>
@@ -248,7 +267,7 @@ export function Playbook() {
           if (await run(() => api('playbook', {method: 'POST', body: formData(form)}), 'Added to your playbook.').catch(() => null)) { form.reset(); await refresh(); }
         }}>
           <label style={{width: 130}}><span className="sr-only">Kind</span><select name="kind">{Object.entries(KINDS).map(([k, [l]]) => <option key={k} value={k}>{l}</option>)}</select></label>
-          <label style={{flex: 1, minWidth: 180}}><span className="sr-only">Entry</span><input type="text" name="text" required maxLength={300} placeholder="Kids love the jollof rice" /></label>
+          <label style={{flex: 1, minWidth: 180}}><span className="sr-only">Entry</span><input type="text" name="text" required maxLength={300} placeholder="Loves the miso salmon, double portions" /></label>
           <button className="tc-btn tc-btn--primary">Add</button>
         </form>
         {h.playbook.length ? <ul className="list">{h.playbook.map((p: any) => <li key={p.id} className="spread">

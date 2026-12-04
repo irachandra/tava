@@ -2,9 +2,10 @@
 import Link from '../AppLink';
 import {useState} from 'react';
 import {Check, ChevronLeft} from 'lucide-react';
-import {TIERS, CUISINES, DIETS, money} from '../../lib/domain.mjs';
-import {api, hood, useApp, useLoad} from '../lib';
-import {Allergen, Avatar, Card, Empty, Field, LinkButton, Loading, Stars, TrustBadges} from '../ui';
+import {TIERS, CUISINES, DIETS, money, quote} from '../../lib/domain.mjs';
+import {api, hood, plural, useApp, useLoad, rememberReturn} from '../lib';
+import {Allergen, Avatar, Card, Empty, Field, LinkButton, Loading, PriceLine, Stars, TrustBadges} from '../ui';
+import {lastBrowseUrl} from './Guest';
 
 const tile = (s: string) => 'tile-' + ([...String(s)].reduce((a, ch) => a + ch.charCodeAt(0), 0) % 6);
 
@@ -31,24 +32,30 @@ export function Feed() {
 export function PublicChef({id}: {id: string}) {
   const {boot} = useApp();
   const [c, error] = useLoad(() => api('chefs/' + id), [id]);
-  if (error) return <Empty title="Chef not found">{error}</Empty>;
+  if (error) return <Empty page title="Chef not found">{error}</Empty>;
   if (!c) return <Loading />;
+  const mainTier = c.tiers.includes('meal_prep') ? 'meal_prep' : c.tiers[0];
+  const book = <div className="chef-book">
+    {mainTier && <PriceLine q={quote({tier: mainTier, groceryMode: 'chef_shops', people: 2, hourlyRate: c.hourly_rate, reliability: true})} note={`for 2, ${(TIERS as any)[mainTier].name.toLowerCase()}`} />}
+    {boot.user?.role === 'household' && <LinkButton href={`/match?chef=${c.id}`} kind="primary">See times and book</LinkButton>}
+    {!boot.user && <div className="row"><Link prefetch={false} href="/signin?new=1" className="tc-btn tc-btn--primary" onClick={() => rememberReturn(`/match?chef=${c.id}`)}>Book a trial visit</Link><span className="muted" style={{fontSize: 14}}>Free account. You approve the menu first.</span></div>}
+  </div>;
   return <>
-    <Link prefetch={false} href="/chefs" className="back"><ChevronLeft className="tc-icon-sm" aria-hidden="true" />All chefs</Link>
+    <Link prefetch={false} href={lastBrowseUrl()} className="back"><ChevronLeft className="tc-icon-sm" aria-hidden="true" />All chefs</Link>
     <div className="cols">
       <Card><div className="row" style={{gap: 16}}><Avatar name={c.name} size={64} ring={false} />
         <div><h1 className="t-display">{c.name}</h1><p className="muted" style={{margin: 0}}>{money(c.hourly_rate)}/hr · {c.neighborhoods.map(hood).join(', ')}</p></div></div>
+        {book}
         <p className="t-body" style={{margin: '16px 0'}}>{c.bio}</p>
         <TrustBadges chef={c} stats={c.stats} />
         <div className="metrics" style={{marginTop: 16, gridTemplateColumns: 'repeat(3, 1fr)'}}>
           <div className="metric"><strong>{c.stats.completed}</strong><span>Visits completed</span></div>
-          <div className="metric"><strong><Stars rating={c.stats.rating} /></strong><span>{c.stats.reviews} reviews</span></div>
+          <div className="metric"><strong><Stars rating={c.stats.rating} /></strong><span>{plural(c.stats.reviews, 'review')}</span></div>
           <div className="metric"><strong>{c.stats.cancelled}</strong><span>Call-outs</span></div></div>
         <div className="field__label" style={{marginTop: 16}}>Services</div><p style={{margin: '4px 0 0'}}>{c.tiers.map((t: string) => (TIERS as any)[t].name).join(' · ')}</p>
         {c.diets.length > 0 && <><div className="field__label" style={{marginTop: 12}}>Diets</div><div className="row" style={{marginTop: 6}}>{c.diets.map((d: string) => <Allergen key={d} name={d} />)}</div></>}
         {c.allergy_safe.length > 0 && <><div className="field__label" style={{marginTop: 12}}>Trained for allergy-safe kitchens</div><div className="row" style={{marginTop: 6}}>{c.allergy_safe.map((d: string) => <Allergen key={d} name={d} state="safe" />)}</div></>}
-        {boot.user?.role === 'household' && <div style={{marginTop: 20}}><LinkButton href="/match" kind="primary">See if we match</LinkButton></div>}
-        {!boot.user && <div className="row" style={{marginTop: 20}}><LinkButton href="/signin?new=1" kind="primary">Book a trial dinner</LinkButton><span className="muted" style={{fontSize: 14}}>Free account. You approve the menu first.</span></div>}
+
       </Card>
       <Card><h2 className="section-title">Dishes</h2><ul className="list list--flush">{c.dishes.map((d: any) => <li key={d.id}><strong>{d.name}</strong> {d.times_cooked > 0 && <span className="tc-badge"><Check className="tc-icon-sm" aria-hidden="true" />{d.times_cooked}×</span>}
         <div className="muted" style={{fontSize: 13}}>{d.cuisine}{d.allergens.length ? ` · contains ${d.allergens.join(', ')}` : ''}</div></li>)}</ul></Card>

@@ -1,8 +1,9 @@
 'use client';
 // Design-system components (classes from app/styles/components.css) plus small layout helpers.
 import Link from './AppLink';
-import {BadgeCheck, Check, Hourglass, Leaf, Repeat2, ShieldCheck, Star, TriangleAlert, UserRoundCheck, UtensilsCrossed} from 'lucide-react';
-import {fitScore, fitBand, money, clock, TIERS} from '../lib/domain.mjs';
+import {useState} from 'react';
+import {BadgeCheck, ChefHat, Check, Hourglass, Leaf, Repeat2, ShieldCheck, Star, TriangleAlert, UserRoundCheck, UtensilsCrossed} from 'lucide-react';
+import {fitScore, fitBand, money, clock, TIERS, FIT_LABEL, visitPrice} from '../lib/domain.mjs';
 import {initials, dateLabel, hood} from './lib';
 
 export const Icon = {ShieldCheck, BadgeCheck, Leaf, Repeat2, UserRoundCheck, Hourglass, TriangleAlert, Check, UtensilsCrossed, Star};
@@ -24,22 +25,58 @@ export const StatusPill = ({status}: {status: string}) => <Pill tone={STATUS[sta
 export const Avatar = ({name, size = 52, ring = true}: {name: string, size?: number, ring?: boolean}) =>
   <span className="tc-avatar" aria-hidden="true" style={{width: size, height: size, fontSize: size / 2.9, marginTop: 0, boxShadow: ring ? undefined : 'none'}}>{initials(name)}</span>;
 
-export function FitScore({score, label = 'Fit'}: {score: number, label?: string}) {
-  const fit = fitScore(score);
-  return <span className={`tc-fit tc-fit--${fitBand(fit)}`} title="How well this chef fits your household: allergies, diet, cuisines, track record and timing.">
-    <span className="tc-fit__bubble">{fit.toFixed(1)}</span><span className="tc-fit__label">{label}</span></span>;
+// Fit as words, not a 0-10 number: a "4.3" reads as a bad chef. The reasons list under it says why.
+export function FitScore({score}: {score: number}) {
+  const band = fitBand(fitScore(score)) as 'high' | 'mid' | 'low';
+  return <span className={`fit-word fit-word--${band}`}>{FIT_LABEL[band]}</span>;
 }
 
 export const Badge = ({icon: I = ShieldCheck, tone, children}: {icon?: any, tone?: 'brand' | 'neutral', children: React.ReactNode}) =>
   <span className={`tc-badge${tone ? ' tc-badge--' + tone : ''}`}><I className="tc-icon-sm" aria-hidden="true" />{children}</span>;
 
+// Only checks that actually passed are shown, each by name (never a blanket "vetted").
 export function TrustBadges({chef, stats}: {chef: any, stats?: any}) {
+  const c = chef.checks || {};
   return <div className="tc-badges">
-    <Badge icon={ShieldCheck}>Vetted</Badge>
-    {chef.food_handler !== 0 && <Badge icon={BadgeCheck}>Food handler card</Badge>}
-    {chef.allergy_safe?.length > 0 && <Badge icon={Leaf}>Allergy trained</Badge>}
+    {c.tasting && <Badge icon={ChefHat}>Tasting passed</Badge>}
+    {c.food_handler && <Badge icon={BadgeCheck}>Food handler card</Badge>}
+    {c.background && <Badge icon={ShieldCheck}>Background checked</Badge>}
+    {chef.allergy_safe?.length > 0 && <Badge icon={Leaf}>Cooks for {chef.allergy_safe.length} allergies</Badge>}
     {stats?.repeat_households > 0 && <Badge icon={Repeat2} tone="brand">{stats.repeat_households} rebook</Badge>}
   </div>;
+}
+
+// The price line on cards. Same definition as the booking sheets (visitPrice): chef + fee + estimated groceries.
+export function PriceLine({q, note}: {q: any, note?: string}) {
+  const p = visitPrice(q);
+  return <div className="price-line"><span><strong>{money(p.total)}</strong> per visit{note ? ` ${note}` : ''}</span>
+    <span className="muted">{p.perMeal ? `about ${money(p.perMeal)} a meal · ` : ''}groceries included (estimate)</span></div>;
+}
+
+// Live price breakdown inside a booking sheet. The checkbox is part of the form (name="reliability"),
+// so ticking it changes the total on screen and in what is booked.
+export function PriceBox({q, backupDefault = false, perVisitNote}: {q: any, backupDefault?: boolean, perVisitNote?: string}) {
+  const [backup, setBackup] = useState(backupDefault);
+  const p = visitPrice(q, {backup});
+  const t = (TIERS as any)[q.tier];
+  return <div className="price-box">
+    <label className="check-line"><input type="checkbox" name="reliability" checked={backup} onChange={e => setBackup(e.target.checked)} />
+      <span>Guaranteed backup chef <strong>+{money(q.reliabilityFee)}</strong> <span className="muted">a pre-briefed second chef and standby chefs if yours can't come</span></span></label>
+    <table className="lines"><tbody>
+      <tr><td>Chef ({(q.minutes / 60).toFixed(q.minutes % 60 ? 1 : 0)} hours{q.groceryDeposit ? ', incl. shopping' : ''})</td><td>{money(p.chef)}</td></tr>
+      <tr><td>Platform fee</td><td>{money(p.fee)}</td></tr>
+      {p.groceries > 0 && <tr><td>Groceries <span className="muted">(estimate, billed at cost from receipts)</span></td><td>{money(p.groceries)}</td></tr>}
+      {p.backup > 0 && <tr><td>Guaranteed backup</td><td>{money(p.backup)}</td></tr>}
+      <tr className="total"><td>Estimated total{perVisitNote ? ` ${perVisitNote}` : ''}</td><td aria-live="polite">{money(p.total)}</td></tr>
+    </tbody></table>
+    {p.perMeal ? <p className="muted price-box__meal">About {p.meals} meals for {q.people} {q.people === 1 ? 'person' : 'people'}: roughly <strong>{money(p.perMeal)} a meal</strong>, groceries included.</p>
+      : !t?.mealsPerPerson ? <p className="muted price-box__meal">You cook the meals yourself with this service.</p> : null}
+  </div>;
+}
+
+export function FormError({message}: {message: string}) {
+  if (!message) return null;
+  return <div className="tc-alert form-error" role="alert"><TriangleAlert className="tc-icon" aria-hidden="true" /><div><strong>Please check this</strong><p>{message}</p></div></div>;
 }
 
 export function Stars({rating, n}: {rating: number | null, n?: number}) {
@@ -75,8 +112,9 @@ export function VisitSteps({status}: {status: string}) {
   })}</ol>;
 }
 
-export const Empty = ({title, children, action}: {title: string, children?: React.ReactNode, action?: React.ReactNode}) =>
-  <div className="empty"><UtensilsCrossed className="tc-icon" aria-hidden="true" /><strong>{title}</strong>{children && <p>{children}</p>}{action}</div>;
+// page: the whole page is this message, so its title is the page's h1.
+export const Empty = ({title, children, action, page = false}: {title: string, children?: React.ReactNode, action?: React.ReactNode, page?: boolean}) =>
+  <div className="empty"><UtensilsCrossed className="tc-icon" aria-hidden="true" />{page ? <h1 className="empty__title">{title}</h1> : <strong>{title}</strong>}{children && <p>{children}</p>}{action}</div>;
 
 export const Card = ({children, className = '', as: As = 'section', ...p}: any) => <As className={`card ${className}`} {...p}>{children}</As>;
 

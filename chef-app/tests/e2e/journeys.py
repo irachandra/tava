@@ -20,18 +20,18 @@ with sync_playwright() as p:
     # 0. Visitor on a phone: search from the home page, browse chefs, open one, then get started.
     pg = page_as(None, 390)
     pg.select_option('.service-select select', 'meal_prep_dinner')
-    pg.get_by_role('button', name='See chefs near you').click()
+    pg.get_by_role('button', name='See chefs and prices').click()
     pg.wait_for_selector('.chef-grid .chef-tile')
     assert 'service=meal_prep_dinner' in pg.url, pg.url
-    pg.locator('.chef-grid .chef-tile').first.click(); pg.wait_for_selector('text=Book a trial dinner')
-    pg.get_by_role('link', name='Book a trial dinner').click()
-    expect(pg.get_by_role('tab', name='Create account')).to_have_attribute('aria-selected', 'true')
+    pg.locator('.chef-grid .chef-tile').first.click(); pg.wait_for_selector('text=Book a trial visit')
+    pg.get_by_role('link', name='Book a trial visit').click()
+    expect(pg.get_by_role('button', name='Create account', exact=True).first).to_have_attribute('aria-pressed', 'true')
     print('0 visitor search -> browse -> chef -> get started: ok')
 
     # 1. New household: sign up, profile, match, book a trial.
     pg.fill('input[name=name] >> nth=-1', 'Lee Family'); pg.fill('input[name=email] >> nth=-1', f'lee{int(time.time())}@example.com')
-    pg.get_by_role('button', name='Create account').click()
-    pg.wait_for_selector('text=Tell us about your household')
+    pg.locator('form').get_by_role('button', name='Create account').click()
+    pg.wait_for_selector('text=Tell us what you eat')
     pg.fill('input[name=name]', 'The Lee family')
     pg.select_option('select[name=neighborhood]', 'glen-park')
     pg.locator('.check-chip:has-text("sesame")').first.click()

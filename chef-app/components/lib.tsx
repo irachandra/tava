@@ -25,6 +25,17 @@ export const dollarsToCents = (v: any) => Math.round(Number(String(v).replace(/[
 export const timeOf = (iso: string) => new Date(iso).toLocaleTimeString('en-US', {hour: 'numeric', minute: '2-digit'});
 export const plural = (n: number, w: string, ws = w + 's') => `${n} ${n === 1 ? w : ws}`;
 
+// Where to send someone after sign-in / onboarding (a chef they were looking at, a visit link). Same browser only.
+const RETURN_KEY = 'tava_return';
+const safePath = (p: any) => typeof p === 'string' && p.startsWith('/') && !p.startsWith('//') ? p : '';
+export function rememberReturn(path: string) { try { if (safePath(path)) sessionStorage.setItem(RETURN_KEY, path); } catch { /* storage off */ } }
+export function peekReturn(): string { try { return safePath(sessionStorage.getItem(RETURN_KEY)); } catch { return ''; } }
+// The neighborhood and service someone searched for, so onboarding doesn't ask again (WCAG 3.3.7).
+const SEARCH_KEY = 'tava_search';
+export function rememberSearch(v: {neighborhood?: string, service?: string}) { try { sessionStorage.setItem(SEARCH_KEY, JSON.stringify(v)); } catch { /* storage off */ } }
+export function peekSearch(): {neighborhood?: string, service?: string} { try { return JSON.parse(sessionStorage.getItem(SEARCH_KEY) || '{}') || {}; } catch { return {}; } }
+export function takeReturn(): string { const p = peekReturn(); try { sessionStorage.removeItem(RETURN_KEY); } catch { /* storage off */ } return p; }
+
 // Reads a form into a plain object. Checkbox groups (same name, several boxes) become arrays.
 export function formData(form: HTMLFormElement) {
   const out: any = {};
@@ -41,11 +52,11 @@ export function formData(form: HTMLFormElement) {
 }
 
 // ---------- App state ----------
-type Modal = {title: string, body: React.ReactNode, submit?: (f: any) => Promise<any>, submitLabel?: string, danger?: boolean, wide?: boolean} | null;
+type Modal = {title: string, body: React.ReactNode, submit?: (f: any) => Promise<any>, submitLabel?: string, cancelLabel?: string, danger?: boolean, wide?: boolean} | null;
 type Ctx = {
   boot: any, refresh: () => Promise<any>, toast: (m: string, kind?: 'info' | 'error') => void,
   modal: Modal, openModal: (m: Modal) => void, closeModal: () => void,
-  run: <T>(fn: () => Promise<T>, ok?: string) => Promise<T>, go: (path: string, message?: string) => Promise<void>,
+  run: <T>(fn: () => Promise<T>, ok?: string, onError?: (message: string) => void) => Promise<T>, go: (path: string, message?: string) => Promise<void>,
   cache: any,
 };
 const AppCtx = createContext<Ctx>(null as any);
@@ -71,10 +82,11 @@ export function AppProvider({children}: {children: React.ReactNode}) {
   const closeModal = useCallback(() => { setModal(null); setModalError(''); }, []);
   const modalOpen = useRef(false); modalOpen.current = !!modal;
 
-  const run = useCallback(async <T,>(fn: () => Promise<T>, ok?: string): Promise<T> => {
+  // onError: show the message next to the form that failed (inline) instead of a toast.
+  const run = useCallback(async <T,>(fn: () => Promise<T>, ok?: string, onError?: (message: string) => void): Promise<T> => {
     try { const r = await fn(); if (ok) toast(ok); return r; }
     catch (e: any) {
-      if (modalOpen.current) setModalError(e.message); else toast(e.message, 'error');
+      if (onError) onError(e.message); else if (modalOpen.current) setModalError(e.message); else toast(e.message, 'error');
       if (e.status === 401) await refresh().catch(() => {});
       throw e;
     }
@@ -111,7 +123,7 @@ function ModalHost({modal, error, close}: {modal: Modal, error: string, close: (
         <button type="button" className="icon-btn" aria-label="Close" onClick={close}>×</button></div>
       <div className="sheet__body">{error && <div className="tc-alert" role="alert"><div><strong>That didn't work</strong><p>{error}</p></div></div>}{modal.body}</div>
       <div className="sheet__foot">
-        <button type="button" className="tc-btn tc-btn--secondary" onClick={close}>{modal.submit ? 'Cancel' : 'Close'}</button>
+        <button type="button" className="tc-btn tc-btn--secondary" onClick={close}>{modal.cancelLabel || (modal.submit ? 'Cancel' : 'Close')}</button>
         {modal.submit && <button className={'tc-btn ' + (modal.danger ? 'tc-btn--danger' : 'tc-btn--primary')} disabled={busy}>{busy ? 'Working…' : modal.submitLabel || 'Save'}</button>}
       </div>
     </form>}

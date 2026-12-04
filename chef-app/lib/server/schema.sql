@@ -21,6 +21,7 @@ CREATE TABLE IF NOT EXISTS households (
   dislikes text NOT NULL DEFAULT '', kitchen_notes text NOT NULL DEFAULT '', access_notes text NOT NULL DEFAULT '',
   budget integer NOT NULL DEFAULT 0, tier text NOT NULL DEFAULT 'meal_prep', grocery_mode text NOT NULL DEFAULT 'chef_shops',
   version integer NOT NULL DEFAULT 0, created_at text NOT NULL, updated_at text NOT NULL);
+ALTER TABLE households ADD COLUMN IF NOT EXISTS goals jsonb NOT NULL DEFAULT '[]';
 CREATE TABLE IF NOT EXISTS waitlist (
   id text PRIMARY KEY, user_id text NOT NULL REFERENCES users(id), neighborhood text NOT NULL, created_at text NOT NULL,
   UNIQUE(user_id, neighborhood));

@@ -1,7 +1,7 @@
 'use client';
 import Link from '../AppLink';
-import {ChevronLeft, Star} from 'lucide-react';
-import {TIERS, CHECKLIST, money, clock, allergenConflicts} from '../../lib/domain.mjs';
+import {ChevronLeft, Phone, Star, TriangleAlert} from 'lucide-react';
+import {BRAND, TIERS, CHECKLIST, money, clock, allergenConflicts} from '../../lib/domain.mjs';
 import {api, dateLabel, dollarsToCents, firstName, formData, hood, longDate, timeOf, useApp, useLoad} from '../lib';
 import {Allergen, AllergenAlert, Avatar, Button, Card, CoverStatus, Empty, Field, Loading, Pill, StatusPill, VisitSteps} from '../ui';
 
@@ -9,7 +9,7 @@ export function Visit({id}: {id: string}) {
   const app = useApp();
   const {run, refresh, openModal, closeModal, go, toast} = app;
   const [v, error, reload] = useLoad(() => api('visits/' + id), [id]);
-  if (error) return <Empty title="Couldn't open this visit" action={<Link prefetch={false} className="tc-btn tc-btn--secondary" href="/">Go home</Link>}>{error}</Empty>;
+  if (error) return <Empty page title="Couldn't open this visit" action={<Link prefetch={false} className="tc-btn tc-btn--secondary" href="/">Go home</Link>}>{error}</Empty>;
   if (!v) return <Loading />;
   const a = v.access, h = v.household;
   const done = async (message: string) => { toast(message); await Promise.all([refresh(), reload()]); };
@@ -38,6 +38,8 @@ export function Visit({id}: {id: string}) {
       Receipts came to {money(v.grocery_actual)}, which is {money(v.grocery_overage_pending)} over your {money(v.grocery_cap)} limit.</CoverStatus>);
     if (v.status === 'completed' && !v.rating && v.chef) actions.push(<RateCard key="r" v={v} onDone={done} />);
     if (v.rating) actions.push(<Card key="rated" className="card--sunk"><p style={{margin: 0}}>You rated this visit {v.rating} out of 5.{v.review ? ` "${v.review}"` : ''}</p></Card>);
+    if (v.status === 'completed' && v.chef && v.trial) actions.push(<Card key="again"><h2 className="section-title">Keep {firstName(v.chef.name)} every week?</h2>
+      <p className="muted">Pick a weekly day and time with them. Add the guaranteed backup and a second chef is briefed too.</p><Link prefetch={false} className="tc-btn tc-btn--primary" href={`/match?chef=${v.chef.id}`}>Start a weekly plan with {firstName(v.chef.name)}</Link></Card>);
   }
   if (a === 'chef') {
     const go_ = v.grocery_mode === 'chef_shops' ? 'Start shopping' : 'Start cooking';
@@ -89,7 +91,7 @@ export function Visit({id}: {id: string}) {
       <button className="tc-btn tc-btn--secondary">Add receipt</button></form>}
     {a === 'household' && v.cancellation && !['shopping', 'cooking'].includes(v.status) && <div style={{marginTop: 16, borderTop: '1px solid var(--line)', paddingTop: 12}}>
       <p className="muted" style={{fontSize: 14, margin: '0 0 8px'}}>{v.cancellation.policy} {v.cancellation.labor ? `Cancelling now costs ${money(v.cancellation.labor)}.` : 'Cancelling now is free.'}</p>
-      <Button small kind="quiet" onClick={() => openModal({title: 'Cancel this visit?', danger: true, submitLabel: 'Cancel visit', body: <>
+      <Button small kind="quiet" onClick={() => openModal({title: 'Cancel this visit?', danger: true, submitLabel: 'Cancel visit', cancelLabel: 'Keep visit', body: <>
         <p>{v.cancellation.policy}</p><p>Charge: <strong>{money(v.cancellation.labor)}</strong>. Groceries are refunded unless already bought.</p>
         <Field label="Reason (optional)"><input type="text" name="reason" maxLength={200} /></Field></>,
         submit: async f => { await post('cancel', {reason: f.reason}); closeModal(); await done('Visit cancelled.'); }})}>Cancel visit</Button></div>}
@@ -101,6 +103,7 @@ export function Visit({id}: {id: string}) {
     {conflicts.length > 0 && <AllergenAlert title="Menu conflicts with an allergy">{conflicts.map((c: any) => `${c.dish} contains ${c.allergen}`).join('. ')}.</AllergenAlert>}
     <div className="field__label" style={{marginTop: 4}}>Allergies</div>
     <div className="row" style={{margin: '6px 0 12px'}}>{h.allergies.length ? h.allergies.map((x: string) => <Allergen key={x} name={x} state={conflicts.some((c: any) => c.allergen === x) ? 'conflict' : undefined} />) : <span className="muted">None listed</span>}</div>
+    {h.goals?.length > 0 && <><div className="field__label">Goals</div><div className="row" style={{margin: '6px 0 12px'}}>{h.goals.map((x: string) => <Allergen key={x} name={x} />)}</div></>}
     {h.diets.length > 0 && <><div className="field__label">Diets</div><div className="row" style={{margin: '6px 0 12px'}}>{h.diets.map((x: string) => <Allergen key={x} name={x} />)}</div></>}
     {h.dislikes && <p><strong>Dislikes:</strong> {h.dislikes}</p>}
     {h.kitchen_notes && <p><strong>Kitchen:</strong> {h.kitchen_notes}</p>}
@@ -116,10 +119,18 @@ export function Visit({id}: {id: string}) {
   </Card>;
   const issues = v.issues.length > 0 && <Card><h2 className="section-title">Issues</h2><ul className="list list--flush">{v.issues.map((i: any) =>
     <li key={i.id}><Pill tone={i.status === 'open' ? 'danger' : 'ok'}>{i.kind} · {i.status}</Pill> {i.summary}{i.resolution && <div className="muted">Resolution: {i.resolution}</div>}</li>)}</ul></Card>;
-  const report = (a === 'household' || a === 'chef') && <Button small kind="quiet" onClick={() => openModal({title: 'Report an issue', submitLabel: 'Report', body: <>
-    <Field label="What kind?"><select name="kind"><option value="quality">Food or service quality</option><option value="allergy">Allergy or safety concern (urgent)</option><option value="other">Something else</option></select></Field>
+  const openReport = (kind: string) => openModal({title: kind === 'allergy' ? 'Allergy or safety problem' : 'Report an issue', submitLabel: kind === 'allergy' ? 'Send to our team now' : 'Report', body: <>
+    {kind === 'allergy' && <p><strong>If someone is having a severe allergic reaction, call 911 first.</strong></p>}
+    <Field label="What kind?"><select name="kind" defaultValue={kind}><option value="quality">Food or service quality</option><option value="allergy">Allergy or safety concern (urgent)</option><option value="other">Something else</option></select></Field>
     <Field label="What happened?"><textarea name="summary" required maxLength={500} /></Field></>,
-    submit: async f => { await run(() => api(`visits/${v.id}/issues`, {method: 'POST', body: f})); closeModal(); await done('Reported. Our team will follow up.'); }})}>Report an issue</Button>;
+    submit: async f => { await run(() => api(`visits/${v.id}/issues`, {method: 'POST', body: f})); closeModal(); await done('Reported. Our team will follow up.'); }});
+  const report = (a === 'household' || a === 'chef') && <Button small kind="quiet" onClick={() => openReport('quality')}>Report an issue</Button>;
+  // Always visible, not buried in a dropdown: the allergy promise needs an obvious way to raise a problem.
+  const safety = (a === 'household' || a === 'chef') && !['cancelled'].includes(v.status) && <Card className="safety-card"><div className="row" style={{alignItems: 'flex-start', gap: 12}}>
+    <TriangleAlert className="tc-icon" aria-hidden="true" /><div style={{flex: 1}}><h2 className="section-title" style={{margin: 0}}>Allergy or safety problem?</h2>
+      <p className="muted" style={{margin: '4px 0 12px'}}>In an emergency, call 911 first. Then tell us right away.</p>
+      <div className="row"><Button kind="danger" small onClick={() => openReport('allergy')}>Report it now</Button>
+        {BRAND.supportPhone && <a className="tc-btn tc-btn--secondary tc-btn--sm" href={`tel:${BRAND.supportPhone}`}><Phone className="tc-icon-sm" aria-hidden="true" />Call {BRAND.name}</a>}</div></div></div></Card>;
   const callOut = a === 'chef' && ['scheduled', 'menu_proposed', 'menu_approved'].includes(v.status) && <Card className="card--sunk"><h2 className="section-title">Can't make it?</h2>
     <p className="muted">Calling out sends this visit to your backup right away, then standby chefs. It counts against your reliability.</p>
     <Button small kind="danger" onClick={() => openModal({title: 'Call out of this visit', danger: true, submitLabel: 'Call out', body: <>
@@ -133,7 +144,7 @@ export function Visit({id}: {id: string}) {
       <StatusPill status={v.status} /></div>
     <div style={{marginBottom: 20}}><VisitSteps status={v.status} /></div>
     <div className="cols">
-      <div className="stack">{actions}{menu}{moneyCard}{issues}{callOut}{report && <div>{report}</div>}</div>
+      <div className="stack">{actions}{menu}{moneyCard}{issues}{callOut}{safety}{report && <div>{report}</div>}</div>
       <div className="stack">{chefCard}{brief}
         <Card><h2 className="section-title">Activity</h2><ul className="timeline">{v.events.map((e: any) => <li key={e.id}><strong>{e.actor_name}</strong> {e.message}<div className="muted" style={{fontSize: 13}}>{dateLabel(e.created_at.slice(0, 10))}, {timeOf(e.created_at)}</div></li>)}</ul></Card>
       </div>

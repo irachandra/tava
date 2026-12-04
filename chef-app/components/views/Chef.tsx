@@ -1,16 +1,18 @@
 'use client';
 import Link from '../AppLink';
 import {Check} from 'lucide-react';
+import {useState} from 'react';
 import {TIERS, ACTIVE_STATES, clock} from '../../lib/domain.mjs';
 import {api, dateLabel, dollarsToCents, formData, hood, plural, timeOf, timeToMin, useApp} from '../lib';
-import {Allergen, Button, Card, Checks, CoverStatus, Empty, Field, LinkButton, Pill, VisitRow} from '../ui';
+import {Allergen, Button, Card, Checks, CoverStatus, Empty, Field, FormError, LinkButton, Pill, VisitRow} from '../ui';
 
 function ChefForm({c = {} as any}: {c?: any}) {
   const {boot, run, refresh} = useApp();
   const cat = boot.catalog;
+  const [error, setError] = useState('');
   return <form onSubmit={async e => {
-    e.preventDefault(); const f = formData(e.currentTarget);
-    if (await run(() => api('chef', {method: 'PUT', body: {...f, version: f.version === '' ? null : Number(f.version), hourly_rate: dollarsToCents(f.rate_dollars)}}), 'Profile saved.').catch(() => null)) await refresh();
+    e.preventDefault(); setError(''); const f = formData(e.currentTarget);
+    if (await run(() => api('chef', {method: 'PUT', body: {...f, version: f.version === '' ? null : Number(f.version), hourly_rate: dollarsToCents(f.rate_dollars)}}), 'Profile saved.', setError).catch(() => null)) await refresh();
   }}>
     <input type="hidden" name="version" value={c.version ?? ''} />
     <div className="grid2">
@@ -19,16 +21,18 @@ function ChefForm({c = {} as any}: {c?: any}) {
       <Field label="Home neighborhood"><select name="home_neighborhood" defaultValue={c.home_neighborhood || 'noe-valley'}>{Object.entries(cat.neighborhoods).map(([k, n]: any) => <option key={k} value={k}>{n.name}</option>)}</select></Field>
     </div>
     <Field label="Bio" hint="What you cook, how you work with families."><textarea name="bio" maxLength={600} defaultValue={c.bio || ''} /></Field>
-    <fieldset><legend>Neighborhoods you serve</legend><Checks name="neighborhoods" options={Object.keys(cat.neighborhoods)} selected={c.neighborhoods} label={hood} /></fieldset>
-    <fieldset><legend>Services you offer</legend><Checks name="tiers" options={Object.keys(cat.tiers)} selected={c.tiers} label={k => (TIERS as any)[k].name} /></fieldset>
+    <fieldset><legend>Neighborhoods you serve <span className="muted">· pick at least one</span></legend><Checks name="neighborhoods" options={Object.keys(cat.neighborhoods)} selected={c.neighborhoods} label={hood} /></fieldset>
+    <fieldset><legend>Services you offer <span className="muted">· pick at least one</span></legend><Checks name="tiers" options={Object.keys(cat.tiers)} selected={c.tiers} label={k => (TIERS as any)[k].name} /></fieldset>
     <fieldset><legend>Diets you cook confidently</legend><Checks name="diets" options={cat.diets} selected={c.diets} /></fieldset>
-    <fieldset><legend>Allergy-safe kitchens you're trained for <span className="muted">· new ones are reviewed before they count</span></legend><Checks name="allergy_safe" options={cat.allergens} selected={c.allergy_safe} /></fieldset>
+    <fieldset><legend>Allergies you can cook safely around <span className="muted">· new ones are reviewed before they count</span></legend><Checks name="allergy_safe" options={cat.allergens} selected={c.allergy_safe} /></fieldset>
+    <FormError message={error} />
     <button className="tc-btn tc-btn--primary">Save profile</button>
   </form>;
 }
 
 export function ChefHome() {
   const {boot, run, refresh, go} = useApp();
+  const [submitError, setSubmitError] = useState('');
   const c = boot.chef;
   if (!c) return <div style={{maxWidth: 760, margin: '0 auto'}}><div className="page-head"><div><h1 className="t-display">Set up your chef profile</h1>
     <p>Households are matched to you on area, services, diets and allergy training.</p></div></div><Card><ChefForm /></Card></div>;
@@ -44,8 +48,10 @@ export function ChefHome() {
   const pending = c.pending_changes && Object.keys(c.pending_changes).length > 0;
   return <>
     {c.status !== 'active' && <div style={{marginBottom: 16}}><CoverStatus tone="waiting" title={c.status === 'draft' ? 'Finish your profile' : `Profile ${c.status}`}
-      action={c.status === 'draft' ? <Button kind="primary" small style={{marginTop: 12}} onClick={async () => { await run(() => api('chef/submit', {method: 'POST', body: {}}), 'Submitted for review.'); await refresh(); }}>Submit for review</Button> : undefined}>
-      {c.status === 'draft' ? 'Add at least three dishes, then submit. We check your background, food handler card and a tasting before you go live.' : 'We\'re reviewing your background check, tasting and food handler card.'}</CoverStatus></div>}
+      action={c.status === 'draft' ? <div style={{marginTop: 12}}><FormError message={submitError} />
+        <div className="row">{c.dishes.length < 3 && <LinkButton href="/profile" small kind="primary">Add dishes ({c.dishes.length} of 3)</LinkButton>}
+        <Button kind={c.dishes.length < 3 ? 'secondary' : 'primary'} small onClick={async () => { setSubmitError(''); if (await run(() => api('chef/submit', {method: 'POST', body: {}}), 'Submitted. We\'ll email you to schedule a tasting.', setSubmitError).catch(() => null)) await refresh(); }}>Submit for review</Button></div></div> : undefined}>
+      {c.status === 'draft' ? 'Add at least three dishes with allergen tags, then submit. Next: a tasting with our team, your food handler card and a background check.' : c.status === 'pending' ? 'Submitted. Next we\'ll email you to schedule a tasting and ask for your food handler card and background-check consent. Meanwhile, add your available hours.' : 'Your profile is paused, so clients can\'t book you right now.'}</CoverStatus></div>}
     {pending && <div style={{marginBottom: 16}}><CoverStatus tone="waiting" title="Changes waiting for review">
       {Object.entries(c.pending_changes).map(([k, v]: any) => `${k.replace('_', ' ')}: ${v.join(', ')}`).join('; ')}. You'll be matched for these once approved.</CoverStatus></div>}
     <div className="page-head"><div><h1 className="t-display">Your schedule</h1><p>{c.name} · {hood(c.home_neighborhood)}</p></div>
@@ -74,6 +80,7 @@ export function ChefHome() {
 
 export function Availability() {
   const {boot, run, refresh} = useApp();
+  const [error, setError] = useState('');
   if (!boot.chef) return <Empty title="Set up your profile first" action={<LinkButton href="/" kind="primary">Set up</LinkButton>} />;
   const byDate: Record<string, any[]> = {};
   for (const a of boot.availability) (byDate[a.date] ||= []).push(a);
@@ -86,8 +93,8 @@ export function Availability() {
           <Button small kind="quiet" aria-label={`Remove ${dateLabel(d)} ${clock(a.start_min)} block`} onClick={async () => { await run(() => api('availability/' + a.id, {method: 'DELETE'}), 'Block removed.'); await refresh(); }}>Remove</Button></div>)}</li>)}</ul>
         : <Empty title="No blocks yet">Add time so households can book you.</Empty>}</Card>
       <Card as="form" onSubmit={async (e: any) => {
-        e.preventDefault(); const f = formData(e.currentTarget);
-        await run(() => api('availability', {method: 'POST', body: {date: f.date, start_min: timeToMin(f.start), end_min: timeToMin(f.end), kind: f.kind, repeat_weeks: Number(f.repeat_weeks)}}), 'Availability added.'); await refresh();
+        e.preventDefault(); setError(''); const f = formData(e.currentTarget);
+        if (await run(() => api('availability', {method: 'POST', body: {date: f.date, start_min: timeToMin(f.start), end_min: timeToMin(f.end), kind: f.kind, repeat_weeks: Number(f.repeat_weeks)}}), 'Availability added.', setError).catch(() => null)) await refresh();
       }}><h2 className="section-title">Add time</h2>
         <div className="grid2">
           <Field label="Date"><input type="date" name="date" required min={boot.today} defaultValue={boot.today} /></Field>
@@ -96,6 +103,7 @@ export function Availability() {
           <Field label="To"><input type="time" name="end" defaultValue="17:00" required /></Field>
           <Field label="Repeat weekly for"><select name="repeat_weeks">{[1, 2, 4, 8, 12].map(n => <option key={n} value={n}>{plural(n, 'week')}</option>)}</select></Field>
         </div>
+        <FormError message={error} />
         <button className="tc-btn tc-btn--primary">Add block</button></Card>
     </div>
   </>;
@@ -103,6 +111,7 @@ export function Availability() {
 
 export function ChefProfile() {
   const {boot, run, refresh} = useApp();
+  const [dishError, setDishError] = useState('');
   const c = boot.chef;
   if (!c) return <Empty title="Set up your profile first" action={<LinkButton href="/" kind="primary">Set up</LinkButton>} />;
   const cat = boot.catalog;
@@ -119,13 +128,14 @@ export function ChefProfile() {
             <Button small kind="quiet" aria-label={`Remove ${d.name}`} onClick={async () => { await run(() => api('dishes/' + d.id, {method: 'DELETE'}), 'Dish removed.'); await refresh(); }}>Remove</Button></li>)}</ul>
             : <Empty title="No dishes yet">Add at least three to submit your profile.</Empty>}
           <form style={{marginTop: 16, borderTop: '1px solid var(--line)', paddingTop: 16}} onSubmit={async e => {
-            e.preventDefault(); const form = e.currentTarget;
-            if (await run(() => api('dishes', {method: 'POST', body: formData(form)}), 'Dish added.').catch(() => null)) { form.reset(); await refresh(); }
+            e.preventDefault(); const form = e.currentTarget; setDishError('');
+            if (await run(() => api('dishes', {method: 'POST', body: formData(form)}), 'Dish added.', setDishError).catch(() => null)) { form.reset(); await refresh(); }
           }}><div className="grid2">
               <Field label="Dish"><input type="text" name="name" required maxLength={80} /></Field>
               <Field label="Cuisine"><select name="cuisine">{cat.cuisines.map((x: string) => <option key={x}>{x}</option>)}</select></Field></div>
             <fieldset><legend>Fits diets</legend><Checks name="tags" options={cat.diets} /></fieldset>
-            <fieldset><legend>Contains allergens</legend><Checks name="allergens" options={cat.allergens} /></fieldset>
+            <fieldset><legend>Contains allergens <span className="muted">· a tagged dish is blocked for allergic clients, so be precise</span></legend><Checks name="allergens" options={cat.allergens} /></fieldset>
+            <FormError message={dishError} />
             <button className="tc-btn tc-btn--secondary">Add dish</button></form></Card>
         <Card as="form" onSubmit={async (e: any) => {
           e.preventDefault(); const form = e.currentTarget;

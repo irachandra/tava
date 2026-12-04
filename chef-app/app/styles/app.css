@@ -7,6 +7,9 @@ img, svg { display: block; }
 button, input, select, textarea { font: inherit; color: inherit; }
 :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+/* The skip link appears when focused (WCAG 2.4.1 / 2.4.7). */
+a.sr-only:focus { position: fixed; z-index: 100; top: 8px; left: 8px; width: auto; height: auto; clip: auto; padding: 10px 16px;
+  background: var(--surface-300); color: var(--ink); border-radius: var(--radius-sm); box-shadow: var(--shadow-pop); font: 650 14px/20px var(--font-sans); }
 .muted { color: var(--ink-muted); }
 .ok-text { display: block; color: var(--basil); font: 600 14px/20px var(--font-sans); }
 .wait-text { display: block; color: var(--amber-text); font: 600 14px/20px var(--font-sans); }
@@ -25,7 +28,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .icon-btn { position: relative; width: 44px; height: 44px; border-radius: var(--radius-pill); border: 0; background: transparent; display: grid; place-items: center; cursor: pointer; color: var(--ink); font-size: 24px; line-height: 1; }
 .icon-btn:hover { background: var(--surface-200); }
 .count { position: absolute; top: 6px; right: 4px; min-width: 18px; height: 18px; padding: 0 5px; border-radius: var(--radius-pill); background: var(--brand-strong); color: var(--on-brand); font: 700 11px/18px var(--font-sans); }
-.me { border: 0; background: none; padding: 0; cursor: pointer; border-radius: var(--radius-pill); }
+.me { border: 0; background: none; padding: 4px; min-width: 44px; min-height: 44px; display: grid; place-items: center; cursor: pointer; border-radius: var(--radius-pill); }
 
 /* Mobile: nav moves to a bottom tab bar */
 @media (max-width: 759px) {
@@ -332,8 +335,8 @@ table.data td { padding: 10px 10px 10px 0; border-bottom: 1px solid var(--line);
 /* Sign in */
 .auth { display: grid; gap: var(--space-4); max-width: 480px; margin: 0 auto; }
 .auth__tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; padding: 4px; background: var(--surface-200); border-radius: var(--radius-pill); }
-.auth__tabs button { border: 0; background: transparent; border-radius: var(--radius-pill); min-height: 40px; font: 650 14px/20px var(--font-sans); color: var(--ink-muted); cursor: pointer; }
-.auth__tabs button[aria-selected="true"] { background: var(--surface-300); color: var(--ink); box-shadow: var(--shadow-card); }
+.auth__tabs button { border: 0; background: transparent; border-radius: var(--radius-pill); min-height: 44px; font: 650 14px/20px var(--font-sans); color: var(--ink-muted); cursor: pointer; }
+.auth__tabs button[aria-pressed="true"] { background: var(--surface-300); color: var(--ink); box-shadow: var(--shadow-card); }
 .auth .t-title { margin: 0 0 var(--space-4); }
 .search-card--compact .search-card__note { display: none; }
 @media (max-width: 559px) {
@@ -349,3 +352,39 @@ table.data td { padding: 10px 10px 10px 0; border-bottom: 1px solid var(--line);
 .trust-strip svg { color: var(--basil); }
 .trust-strip strong { color: var(--ink); }
 .trust-strip span { color: var(--ink-muted); }
+
+
+/* ---------- UX audit fixes (Dec 2026) ---------- */
+/* Keep focused controls clear of the sticky header (WCAG 2.4.11). */
+html { scroll-padding-top: 80px; }
+/* Bigger hit areas for small text links (NN/g ~1cm). */
+.back { display: inline-flex; align-items: center; min-height: 44px; padding-right: 8px; }
+.site-foot a { display: inline-flex; align-items: center; min-height: 44px; padding: 0 4px; }
+
+/* Fit as words */
+.fit-word { flex: none; align-self: flex-start; padding: 4px 10px; border-radius: var(--radius-pill); font: 700 13px/18px var(--font-sans); white-space: nowrap; }
+.fit-word--high { background: var(--basil-tint); color: var(--basil); }
+.fit-word--mid { background: var(--saffron-tint); color: var(--on-saffron-tint); }
+.fit-word--low { background: var(--surface-200); color: var(--ink-muted); box-shadow: inset 0 0 0 1px var(--line); }
+
+/* One price, everywhere */
+.price-line { display: flex; flex-direction: column; gap: 2px; margin: 8px 0; font: 400 14px/20px var(--font-sans); }
+.price-line strong { font: 600 20px/24px var(--font-display); color: var(--ink); }
+.price-box { margin: 12px 0; display: grid; gap: 8px; }
+.price-box .check-line { align-items: flex-start; }
+.price-box__meal { font-size: 14px; margin: 0; }
+.chef-book { margin: 16px 0 4px; display: grid; gap: 8px; }
+.chef-tile .price-line { margin: 10px 0 0; }
+
+.form-error { margin: 4px 0 12px; }
+.safety-card { border-color: var(--beet); }
+.safety-card > .row > .tc-icon { color: var(--beet); flex: none; margin-top: 2px; }
+.sort-by { display: inline-flex; align-items: center; gap: 8px; margin: 0 0 12px; font: 650 14px/20px var(--font-sans); color: var(--ink-muted); }
+.sort-by select { width: auto; }
+.match--picked { box-shadow: 0 0 0 2px var(--brand); }
+.more-prefs { margin: 8px 0 16px; border-top: 1px solid var(--line); padding-top: 12px; }
+.more-prefs > summary { cursor: pointer; min-height: 44px; display: flex; align-items: center; gap: 6px; font: 650 15px/22px var(--font-sans); }
+.empty__title { font: 600 24px/30px var(--font-display); margin: 0; color: var(--fig-text); }
+.cook-page { max-width: 960px; margin: 0 auto; }
+.steps--compact { grid-template-columns: 1fr; }
+@media (min-width: 760px) { .steps--compact { grid-template-columns: repeat(4, 1fr); } }
