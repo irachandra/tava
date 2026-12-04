@@ -1,6 +1,6 @@
 # Tava
 
-Same chef every week, and a backup when they can't. A San Francisco pilot (Noe Valley, Glen Park, Bernal Heights) that matches households with vetted personal chefs and keeps a second, pre-briefed chef ready to cover.
+Same chef every week, and a backup when they can't. A San Francisco pilot (Noe Valley, Glen Park, Bernal Heights) that matches households with personal chefs (checked by tasting, food handler card and background check as each is set up) and keeps a second, pre-briefed chef ready to cover.
 
 - **Households** set allergies, diets and cuisines once, see matched chefs with a 0–10 fit score and real openings, book a trial or start a weekly plan with a named backup, approve each week's menu and rate visits.
 - **Chefs** publish work and paid standby time, keep a dish list with allergen tags, propose menus (dishes with a household allergen are blocked), log receipts and the safety checklist, and accept cover requests.
