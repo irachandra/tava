@@ -60,7 +60,7 @@ export function OpsHome() {
         <p style={{margin: '6px 0 0', fontSize: 14}}>{i.summary}</p></li>)}</ul> : <p className="muted">No open issues.</p>}</Card>
     </div>
     <Card style={{marginTop: 16}}><h2 className="section-title">Chef roster and vetting</h2><div className="table-wrap"><table className="data"><thead><tr>
-      <th>Chef</th><th>Status</th><th>Background</th><th>Tasting</th><th>Food handler</th><th>Dishes</th><th>Visits / call-outs</th><th /></tr></thead><tbody>
+      <th>Chef</th><th>Status</th><th>Background</th><th>Tasting</th><th>Food handler</th><th>Dishes</th><th>Visits / call-outs</th><th><span className="sr-only">Actions</span></th></tr></thead><tbody>
       {o.chefs.map((c: any) => { const pending = Object.keys(c.pending_changes || {}).length > 0; return <tr key={c.id}>
         <td><strong>{c.name}</strong><div className="muted">{c.neighborhoods.map(hood).join(', ')}</div></td>
         <td><Pill tone={c.status === 'active' ? 'ok' : c.status === 'pending' ? 'waiting' : 'neutral'}>{c.status}</Pill></td>

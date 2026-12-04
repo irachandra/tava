@@ -62,7 +62,7 @@
 /* Backup status banner */
 .tc-status { display: flex; gap: var(--space-3); align-items: flex-start; padding: var(--space-4); border-radius: var(--radius-md); border: 1px solid var(--line); background: var(--surface-300); }
 .tc-status__icon { width: 36px; height: 36px; border-radius: var(--radius-pill); display: grid; place-items: center; flex: none; }
-.tc-status h4 { margin: 0 0 2px; font: 700 17px/24px var(--font-sans); }
+.tc-status h4, .tc-status .tc-status__title { margin: 0 0 2px; font: 700 17px/24px var(--font-sans); }
 .tc-status p { margin: 0; font: 400 14px/20px var(--font-sans); color: var(--ink-muted); }
 .tc-status--waiting .tc-status__icon { background: var(--surface-200); color: var(--amber-text); }
 .tc-status--waiting h4 { color: var(--amber-text); }

@@ -149,7 +149,7 @@ details.more[open] summary { margin-bottom: var(--space-3); }
 .feed { display: grid; gap: var(--space-4); grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); }
 .post { padding: 0; overflow: hidden; }
 .post__tile { height: 168px; display: grid; place-items: end start; padding: var(--space-4); position: relative; }
-.post__tile h3 { font: 600 20px/24px var(--font-display); margin: 0; }
+.post__tile h3, .post__tile .post__title { font: 600 20px/24px var(--font-display); margin: 0; }
 .post__body { padding: var(--space-4); display: grid; gap: 6px; font: 400 14px/20px var(--font-sans); }
 .tile-0 { background: #f6dccf; color: #3e2638; } .tile-1 { background: #e1efe6; color: #1f3529; } .tile-2 { background: #fbecc8; color: #4a3200; }
 .tile-3 { background: #ecdde8; color: #3e2638; } .tile-4 { background: #f3ece1; color: #22201d; } .tile-5 { background: #dde9ec; color: #1d3640; }

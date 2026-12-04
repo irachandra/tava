@@ -97,7 +97,7 @@ export function CoverStatus({tone, title, children, action}: {tone: 'waiting' | 
   const I = tone === 'waiting' ? Hourglass : tone === 'confirmed' ? UserRoundCheck : TriangleAlert;
   return <div className={`tc-status tc-status--${tone}`} role="status">
     <span className="tc-status__icon"><I className="tc-icon" aria-hidden="true" /></span>
-    <div><h4>{title}</h4>{children && <p>{children}</p>}{action}</div></div>;
+    <div><h3 className="tc-status__title">{title}</h3>{children && <p>{children}</p>}{action}</div></div>;
 }
 
 const STEPS = [['scheduled', 'Booked'], ['menu_approved', 'Menu'], ['shopping', 'Shopping'], ['cooking', 'Cooking'], ['completed', 'Done']];

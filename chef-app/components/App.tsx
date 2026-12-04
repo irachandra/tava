@@ -3,7 +3,7 @@ import Link from './AppLink';
 import {usePathname, useRouter} from 'next/navigation';
 import {useEffect} from 'react';
 import {Bell} from 'lucide-react';
-import {AppProvider, useApp, api, timeOf, dateLabel, rememberReturn} from './lib';
+import {AppProvider, useApp, api, timeOf, dateLabel, rememberReturn, initials} from './lib';
 import {Avatar, Button, Empty, Loading} from './ui';
 import {Landing, LoginLink, BrowseChefs, SignIn, CookPage} from './views/Guest';
 import {HouseholdHome, Match, Playbook} from './views/Household';
@@ -114,7 +114,7 @@ function Account() {
   return <div className="account">
     <button className="icon-btn" aria-label={`Notifications${boot.unread ? `, ${boot.unread} unread` : ''}`} onClick={notifications}>
       <Bell className="tc-icon" aria-hidden="true" />{boot.unread > 0 && <span className="count">{boot.unread}</span>}</button>
-    <button className="me" aria-label={`Account: ${u.name}`} onClick={menu}><Avatar name={u.name} size={36} ring={false} /></button>
+    <button className="me" aria-label={`${initials(u.name)}: account menu for ${u.name}`} onClick={menu}><Avatar name={u.name} size={36} ring={false} /></button>
   </div>;
 }
 

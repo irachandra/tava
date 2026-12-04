@@ -23,7 +23,7 @@ export function Feed() {
     {error ? <Empty title="Couldn't load the feed">{error}</Empty> : !posts ? <Loading /> : !posts.length ? <Empty title="Nothing here yet">Try another filter.</Empty> :
       <div className="feed">{posts.map((p: any) => <article key={p.id} className="card post">
         <div className={'post__tile ' + tile(p.dish_name || p.caption)}>{p.verified ? <span className="tc-badge" style={{position: 'absolute', top: 12, left: 12}}><Check className="tc-icon-sm" aria-hidden="true" />Verified visit</span> : null}
-          <div><h3>{p.dish_name || 'From the kitchen'}</h3><span style={{fontSize: 13, opacity: .85}}>{p.cuisine || ''}</span></div></div>
+          <div><h2 className="post__title">{p.dish_name || 'From the kitchen'}</h2><span style={{fontSize: 13, opacity: .85}}>{p.cuisine || ''}</span></div></div>
         <div className="post__body"><p style={{margin: 0}}>{p.caption}</p>
           <Link prefetch={false} href={`/chef/${p.chef_id}`} style={{fontWeight: 650}}>{p.chef_name} · {hood(p.home_neighborhood)}</Link></div></article>)}</div>}
   </>;
