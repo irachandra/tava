@@ -163,6 +163,7 @@ export async function handleApi(req, opts) {
         case 'POST /chef/submit': return S.submitChef(db, user);
         case 'POST /dishes': return S.addDish(db, user, body, t);
         case 'DELETE /dishes/:id': return S.removeDish(db, user, b);
+        case 'POST /dishes/:id/restore': return S.restoreDish(db, user, b);
         case 'POST /dishes/:id/photo': return S.setDishPhoto(db, user, b, body);
         case 'POST /chef/photo': return S.setChefPhoto(db, user, body, t);
         case 'GET /availability': return S.myAvailability(db, user, t);

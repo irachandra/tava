@@ -7,7 +7,9 @@ import {NEIGHBORHOODS} from '../lib/domain.mjs';
 
 export class ApiError extends Error { status: number; constructor(m: string, s: number) { super(m); this.status = s; } }
 export async function api(path: string, {method = 'GET', body}: {method?: string, body?: any} = {}): Promise<any> {
-  const r = await fetch('/api/' + path, {method, headers: body ? {'Content-Type': 'application/json'} : {}, body: body ? JSON.stringify(body) : undefined});
+  let r: Response;
+  try { r = await fetch('/api/' + path, {method, headers: body ? {'Content-Type': 'application/json'} : {}, body: body ? JSON.stringify(body) : undefined}); }
+  catch { throw new ApiError("Can't reach Tava. Check your connection and try again.", 0); }
   const v: any = await r.json().catch(() => ({error: 'Unexpected response. Please try again.'}));
   if (!r.ok) throw new ApiError(v.error || 'Please try again.', r.status);
   return v;
@@ -68,8 +70,11 @@ export function rememberReturn(path: string) { try { if (safePath(path)) session
 export function peekReturn(): string { try { return safePath(sessionStorage.getItem(RETURN_KEY)); } catch { return ''; } }
 // The neighborhood and service someone searched for, so onboarding doesn't ask again (WCAG 3.3.7).
 const SEARCH_KEY = 'tava_search';
-export function rememberSearch(v: {neighborhood?: string, service?: string}) { try { sessionStorage.setItem(SEARCH_KEY, JSON.stringify(v)); } catch { /* storage off */ } }
-export function peekSearch(): {neighborhood?: string, service?: string} { try { return JSON.parse(sessionStorage.getItem(SEARCH_KEY) || '{}') || {}; } catch { return {}; } }
+export function rememberSearch(v: {neighborhood?: string, service?: string, people?: number}) { try { sessionStorage.setItem(SEARCH_KEY, JSON.stringify({...peekSearch(), ...v})); } catch { /* storage off */ } }
+export function peekSearch(): {neighborhood?: string, service?: string, people?: number} { try { return JSON.parse(sessionStorage.getItem(SEARCH_KEY) || '{}') || {}; } catch { return {}; } }
+// Every guest price uses the same household size: what they last told us, else 2.
+export const DEFAULT_PEOPLE = 2;
+export function searchPeople(): number { const n = Number(peekSearch().people); return n >= 1 && n <= 20 ? n : DEFAULT_PEOPLE; }
 // Answers to the guest quiz, kept until they create an account and become the household profile.
 const QUIZ_KEY = 'tava_quiz';
 export function rememberQuiz(q: any) { try { sessionStorage.setItem(QUIZ_KEY, JSON.stringify(q)); } catch { /* storage off */ } }

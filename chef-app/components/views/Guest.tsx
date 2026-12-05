@@ -3,25 +3,25 @@ import Link from '../AppLink';
 import {useEffect, useRef, useState} from 'react';
 import {useRouter, useSearchParams} from 'next/navigation';
 import {ArrowRight, BadgeCheck, CalendarCheck, ChefHat, Leaf, MapPin, Repeat2, Search, UserRoundCheck, Wallet} from 'lucide-react';
-import {api, formData, hood, plural, useApp, useLoad, rememberSearch, peekSearch, takeReturn, rememberReturn, track, rememberQuiz, peekQuiz, clearQuiz} from '../lib';
-import {Avatar, Button, Checks, CoverStatus, Empty, Field, FormError, Loading, PriceLine, ReviewQuote, Stars} from '../ui';
+import {api, formData, hood, plural, useApp, useLoad, rememberSearch, peekSearch, searchPeople, DEFAULT_PEOPLE, takeReturn, rememberReturn, track, rememberQuiz, peekQuiz, clearQuiz} from '../lib';
+import {Avatar, Button, Checks, CoverStatus, Empty, Field, FormError, Loading, PriceLine, PeopleStepper, ReviewQuote, Stars, TrustBadges} from '../ui';
 import {ChefMatch} from './Household';
 import {BRAND, NEIGHBORHOODS, PILOT_NEIGHBORHOODS, TIERS, money, quote} from '../../lib/domain.mjs';
 import {DemoAccounts} from '../App';
 
 const SERVICES = ['meal_prep', 'meal_prep_dinner', 'prep', 'event'];
 const SERVICE_ICON: Record<string, any> = {meal_prep: Repeat2, meal_prep_dinner: ChefHat, prep: Leaf, event: CalendarCheck};
-const browseUrl = (neighborhood: string, service: string) => `/chefs?neighborhood=${encodeURIComponent(neighborhood)}&service=${encodeURIComponent(service)}`;
+const browseUrl = (neighborhood: string, service: string, people?: number) => `/chefs?neighborhood=${encodeURIComponent(neighborhood)}&service=${encodeURIComponent(service)}${people ? `&people=${people}` : ''}`;
 const BROWSE_KEY = 'tava_browse';
 // Guests have no household yet, so card prices assume 2 people with the chef shopping (the most common setup).
-const GUEST_PEOPLE = 2;
-const guestQuote = (c: any, tier: string) => quote({tier, groceryMode: 'chef_shops', people: GUEST_PEOPLE, hourlyRate: c.hourly_rate, reliability: true});
+const guestQuote = (c: any, tier: string, people: number) => quote({tier, groceryMode: 'chef_shops', people, hourlyRate: c.hourly_rate, reliability: true});
 
 // The search card: what you need and where. Tiles on wide screens, a dropdown on phones (CSS swaps them).
-function ChefSearch({initial = {}, compact = false, onSearch}: {initial?: {neighborhood?: string, service?: string}, compact?: boolean, onSearch: (neighborhood: string, service: string) => void}) {
+function ChefSearch({initial = {}, compact = false, onSearch}: {initial?: {neighborhood?: string, service?: string, people?: number}, compact?: boolean, onSearch: (neighborhood: string, service: string, people: number) => void}) {
   const [service, setService] = useState(initial.service && (TIERS as any)[initial.service] ? initial.service : 'meal_prep');
   const [neighborhood, setNeighborhood] = useState(initial.neighborhood && (NEIGHBORHOODS as any)[initial.neighborhood] ? initial.neighborhood : PILOT_NEIGHBORHOODS[0]);
-  return <form className={'search-card' + (compact ? ' search-card--compact' : '')} onSubmit={e => { e.preventDefault(); rememberSearch({neighborhood, service}); track('search_submit', {service, neighborhood}); onSearch(neighborhood, service); }}>
+  const [people, setPeople] = useState(initial.people || DEFAULT_PEOPLE);
+  return <form className={'search-card' + (compact ? ' search-card--compact' : '')} onSubmit={e => { e.preventDefault(); rememberSearch({neighborhood, service, people}); track('search_submit', {service, neighborhood}); onSearch(neighborhood, service, people); }}>
     <fieldset className="search-card__services">
       <legend>What do you need?</legend>
       <div className="service-tiles">{SERVICES.map(k => { const I = SERVICE_ICON[k];
@@ -34,35 +34,33 @@ function ChefSearch({initial = {}, compact = false, onSearch}: {initial?: {neigh
       <label className="field" style={{margin: 0}}><span className="field__label">Your neighborhood</span>
         <select value={neighborhood} onChange={e => setNeighborhood(e.target.value)}>
           {PILOT_NEIGHBORHOODS.map((k: string) => <option key={k} value={k}>{hood(k)}</option>)}</select></label>
+      <label className="field search-card__people" style={{margin: 0}}><span className="field__label">People</span>
+        <select value={people} onChange={e => setPeople(Number(e.target.value))}>{[1, 2, 3, 4, 5, 6, 7, 8].map(n => <option key={n} value={n}>{n}</option>)}</select></label>
       <button className="tc-btn tc-btn--primary search-card__go"><Search className="tc-icon" aria-hidden="true" />{compact ? 'Update' : 'See chefs and prices'}</button>
     </div>
     <p className="search-card__note">Pilot neighborhoods: {PILOT_NEIGHBORHOODS.map(hood).join(', ')}. More of San Francisco soon.</p>
   </form>;
 }
 
-function ChefTile({c, tier = 'meal_prep'}: {c: any, tier?: string}) {
-  const k = c.checks || {};
+function ChefTile({c, tier = 'meal_prep', people = DEFAULT_PEOPLE, area}: {c: any, tier?: string, people?: number, area?: string}) {
   const offers = c.tiers?.includes(tier) ? tier : (c.tiers?.[0] || 'meal_prep');
   return <Link prefetch={false} href={`/chef/${c.id}`} className="chef-tile">
     {c.dish_photos?.length > 0 && <div className="chef-tile__photos" aria-hidden="true">{c.dish_photos.slice(0, 3).map((u: string) => <img key={u} src={u} alt="" loading="lazy" />)}</div>}
     <div className="chef-tile__head"><Avatar name={c.name} size={48} ring={false} photo={c.photo} />
-      <div><strong>{c.name}</strong><span className="muted">{hood(c.home_neighborhood)} · {money(c.hourly_rate)}/hr</span></div>
+      <div><strong>{c.name}</strong><span className="muted">{area && area !== c.home_neighborhood ? `Serves ${hood(area)}` : hood(c.home_neighborhood)} · {money(c.hourly_rate)}/hr</span></div>
       <span className="chef-tile__rating"><Stars rating={c.stats.rating} n={c.stats.reviews} /></span></div>
-    <PriceLine q={guestQuote(c, offers)} note={`for ${GUEST_PEOPLE}, ${(TIERS as any)[offers].name.toLowerCase()}`} />
+    <PriceLine q={guestQuote(c, offers, people)} note={`for ${plural(people, 'person', 'people')}, ${(TIERS as any)[offers].name.toLowerCase()}`} />
     {c.dishes.length > 0 && <p className="chef-tile__dishes"><span className="muted">Signature dishes:</span> {c.dishes.join(', ')}</p>}
     {c.review && <ReviewQuote r={c.review} compact />}
-    <div className="chef-tile__meta">
-      {k.tasting && <span><ChefHat className="tc-icon-sm" aria-hidden="true" />Tasting passed</span>}
-      {k.food_handler && <span><BadgeCheck className="tc-icon-sm" aria-hidden="true" />Food handler card</span>}
-      {c.allergy_safe.length > 0 && <span><Leaf className="tc-icon-sm" aria-hidden="true" />Cooks for {c.allergy_safe.length} allergies</span>}
-      {c.stats.completed > 0 && <span>{plural(c.stats.completed, 'visit')}</span>}
-    </div>
+    <TrustBadges chef={c} />
+    {c.stats.completed > 0 && <p className="chef-tile__visits muted">{plural(c.stats.completed, 'Tava visit')}</p>}
   </Link>;
 }
 
 export function Landing() {
   const router = useRouter();
   const [preview] = useLoad(() => api('chefs?limit=3&service=meal_prep'), []);
+  const [homePeople] = useState(() => typeof window === 'undefined' ? DEFAULT_PEOPLE : searchPeople());
   useEffect(() => { track('landing_view'); }, []);
   return <div className="home">
     <section className="hero">
@@ -70,12 +68,12 @@ export function Landing() {
         <p className="eyebrow">Personal chefs · San Francisco pilot</p>
         <h1 className="hero__title">Same chef <span className="hl">every week</span>. A backup when they can't.</h1>
         <p className="hero__lede">A personal chef cooks fresh meals in your kitchen every week, built around your goals, diet and allergies. If they can't make it, a second chef who already knows your kitchen steps in.</p>
-        <ChefSearch onSearch={(n, s) => router.push(browseUrl(n, s))} />
+        <ChefSearch initial={{people: homePeople}} onSearch={(n, s, p) => router.push(browseUrl(n, s, p))} />
         <p className="hero__quiz">Have allergies or goals? <Link prefetch={false} href="/start">Find your best match in about a minute</Link>, no account needed.</p>
       </div>
       <div className="hero__preview" aria-label="Chefs cooking in the pilot">
         <p className="hero__preview-label">Chefs in the pilot · prices for 2 people</p>
-        {preview ? preview.chefs.map((c: any) => <ChefTile key={c.id} c={c} />) : <Loading />}
+        {preview ? preview.chefs.map((c: any) => <ChefTile key={c.id} c={c} people={homePeople} />) : <Loading />}
       </div>
     </section>
 
@@ -97,7 +95,7 @@ export function Landing() {
 
     <section className="promise-band">
       <div><h2>Your chef can't make it? You still eat.</h2>
-        <p>Plans with the backup guarantee have a second chef who has read your kitchen notes and allergies. If your chef calls out, the backup is offered the visit first, at the same price, and you see who's coming.</p></div>
+        <p>Plans with the backup chef guarantee have a second chef who has read your kitchen notes and allergies. If your chef calls out, the backup is offered the visit first, at the same price, and you see who's coming.</p></div>
       <Link prefetch={false} href="/chefs" className="tc-btn promise-band__cta">Browse chefs<ArrowRight className="tc-icon" aria-hidden="true" /></Link>
     </section>
 
@@ -106,7 +104,7 @@ export function Landing() {
       <div className="service-cards">{SERVICES.map(k => { const t = (TIERS as any)[k], I = SERVICE_ICON[k];
         return <Link prefetch={false} key={k} href={browseUrl(PILOT_NEIGHBORHOODS[0], k)} className="service-card">
           <I className="tc-icon" aria-hidden="true" /><strong>{t.name}</strong><p>{t.blurb}</p>
-          <span className="service-card__more">About {t.hours} hours{t.mealsPerPerson ? ` · about ${t.mealsPerPerson} meals per person` : ''} · See chefs<ArrowRight className="tc-icon-sm" aria-hidden="true" /></span></Link>; })}</div>
+          <span className="service-card__more">About {t.hours} hours{t.mealsPerPerson ? ` · about ${plural(t.mealsPerPerson, 'meal')} per person` : ''} · See chefs<ArrowRight className="tc-icon-sm" aria-hidden="true" /></span></Link>; })}</div>
     </section>
 
     <section className="cook-band">
@@ -130,6 +128,7 @@ export function BrowseChefs() {
   const router = useRouter();
   const params = useSearchParams();
   const neighborhood = params?.get('neighborhood') || '', service = params?.get('service') || '';
+  const people = (n => n >= 1 && n <= 20 ? n : searchPeople())(Number(params?.get('people')));
   const [sort, setSort] = useState('recommended');
   const [r, error] = useLoad(() => api(`chefs?limit=24&neighborhood=${encodeURIComponent(neighborhood)}&service=${encodeURIComponent(service)}`), [neighborhood, service]);
   useEffect(() => { try { sessionStorage.setItem(BROWSE_KEY, location.pathname + location.search); } catch { /* storage off */ } track('browse_view', {service, neighborhood}); }, [neighborhood, service]);
@@ -140,8 +139,8 @@ export function BrowseChefs() {
   const chefs = r ? [...r.chefs].sort(SORTS[sort][1]) : [];
   return <div className="browse">
     <div className="browse__head">
-      <div><h1 className="t-display">Chefs in {where}</h1><p className="muted">{r ? `${plural(r.total, 'chef')} for ${what}. Prices are for ${GUEST_PEOPLE} people with the chef shopping.` : ' '}</p></div>
-      <ChefSearch key={neighborhood + service} compact initial={{neighborhood, service}} onSearch={(n, s) => router.replace(browseUrl(n, s))} />
+      <div><h1 className="t-display">Chefs in {where}</h1><p className="muted">{r ? `${plural(r.total, 'chef')} for ${what}. Prices are for ${plural(people, 'person', 'people')} with the chef shopping.` : ' '}</p></div>
+      <ChefSearch key={neighborhood + service + people} compact initial={{neighborhood, service, people}} onSearch={(n, s, p) => router.replace(browseUrl(n, s, p))} />
     </div>
     <div className="book-nudge"><MapPin className="tc-icon" aria-hidden="true" />
       {role === 'household' ? <><span>See how each chef fits your diet, goals and allergies.</span><Link prefetch={false} href="/match" className="tc-btn tc-btn--primary tc-btn--sm">See my matches</Link></>
@@ -152,7 +151,7 @@ export function BrowseChefs() {
       {Object.entries(SORTS).map(([k, [label]]) => <option key={k} value={k}>{label}</option>)}</select></label>}
     {error ? <Empty title="Couldn't load chefs">{error}</Empty> : !r ? <Loading /> : !r.chefs.length ?
       <Empty title="No chefs here yet">Try another service or neighborhood.</Empty> :
-      <div className="chef-grid">{chefs.map((c: any) => <ChefTile key={c.id} c={c} tier={tier} />)}</div>}
+      <div className="chef-grid">{chefs.map((c: any) => <ChefTile key={c.id} c={c} tier={tier} people={people} area={(NEIGHBORHOODS as any)[neighborhood] ? neighborhood : undefined} />)}</div>}
   </div>;
 }
 export const lastBrowseUrl = () => { try { return sessionStorage.getItem(BROWSE_KEY) || '/chefs'; } catch { return '/chefs'; } };
@@ -309,8 +308,8 @@ export function GuestStart() {
   const saved = peekQuiz() || {};
   const searched = peekSearch();
   const [q, setQ] = useState<any>(() => ({neighborhood: saved.neighborhood || (NEIGHBORHOODS as any)[searched.neighborhood || '']?.pilot && searched.neighborhood || PILOT_NEIGHBORHOODS[0],
-    tier: saved.tier || ((TIERS as any)[searched.service || ''] ? searched.service : 'meal_prep'), people: saved.people || 1,
-    allergies: saved.allergies || [], diets: saved.diets || [], goals: saved.goals || []}));
+    tier: saved.tier || ((TIERS as any)[searched.service || ''] ? searched.service : 'meal_prep'), people: saved.people || searchPeople(),
+    allergies: saved.allergies || [], other_allergies: saved.other_allergies || '', diets: saved.diets || [], goals: saved.goals || []}));
   const [m, setM] = useState<any>(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -320,7 +319,7 @@ export function GuestStart() {
   const run = async (e?: React.FormEvent) => {
     e?.preventDefault(); setBusy(true); setError('');
     const answers = {...q, grocery_mode: 'chef_shops'};
-    rememberQuiz(answers); rememberSearch({neighborhood: q.neighborhood, service: q.tier});
+    rememberQuiz(answers); rememberSearch({neighborhood: q.neighborhood, service: q.tier, people: q.people});
     try {
       const r = await api(`guest/matches?neighborhood=${q.neighborhood}&tier=${q.tier}&people=${q.people}&allergies=${encodeURIComponent(q.allergies.join(','))}&diets=${encodeURIComponent(q.diets.join(','))}`);
       setM(r); track('quiz_complete', {tier: q.tier, neighborhood: q.neighborhood, results: String(r.results.length)});
@@ -341,13 +340,14 @@ export function GuestStart() {
       <div className="grid2">
         <Field label="Your neighborhood"><select value={q.neighborhood} onChange={e => setQ({...q, neighborhood: e.target.value})}>
           {Object.entries(c.neighborhoods).map(([k, n]: any) => <option key={k} value={k}>{n.name}{n.pilot ? '' : ' (waitlist)'}</option>)}</select></Field>
-        <Field label="People to cook for"><input type="number" min={1} max={20} value={q.people} onChange={e => setQ({...q, people: Math.max(1, Math.min(20, Number(e.target.value) || 1))})} /></Field>
+        <PeopleStepper value={q.people} onChange={n => setQ((x: any) => ({...x, people: n}))} />
       </div>
       {outside && <div style={{margin: '-4px 0 16px'}}><CoverStatus tone="waiting" title="We're not cooking there yet">The pilot covers Noe Valley, Glen Park and Bernal Heights. Create a free account and we'll email you when we open near you.</CoverStatus></div>}
       <fieldset><legend>What do you need?</legend><div className="choice-cards">{SERVICES.map(k => { const t = (TIERS as any)[k];
         return <label key={k} className="choice"><input type="radio" name="tier" checked={q.tier === k} onChange={() => setQ({...q, tier: k})} /><div><strong>{t.name}</strong><span>{t.blurb}</span></div></label>; })}</div></fieldset>
       <fieldset><legend>Allergies <span className="muted">· we only show chefs set up for every one</span></legend>
-        <div className="checks">{c.allergens.map((x: string) => <label key={x} className="check-chip"><input type="checkbox" checked={q.allergies.includes(x)} onChange={() => toggle('allergies', x)} /><span>{x}</span></label>)}</div></fieldset>
+        <div className="checks">{c.allergens.map((x: string) => <label key={x} className="check-chip"><input type="checkbox" checked={q.allergies.includes(x)} onChange={() => toggle('allergies', x)} /><span>{x}</span></label>)}</div>
+        <Field label="Other allergies" hint="Anything not listed, such as mustard or kiwi. Every chef sees it and must confirm their menu avoids it."><input type="text" maxLength={200} value={q.other_allergies} onChange={e => setQ({...q, other_allergies: e.target.value})} placeholder="None" /></Field></fieldset>
       <fieldset><legend>Diets <span className="muted">· optional</span></legend>
         <div className="checks">{c.diets.map((x: string) => <label key={x} className="check-chip"><input type="checkbox" checked={q.diets.includes(x)} onChange={() => toggle('diets', x)} /><span>{x}</span></label>)}</div></fieldset>
       <fieldset><legend>Your goals <span className="muted">· optional, shared with your chef</span></legend>
@@ -362,7 +362,7 @@ export function GuestStart() {
         : !m.results.length ? <div style={{marginTop: 16}}><Empty title="No chefs fit yet">Try another service. Allergies always stay a hard filter.</Empty></div>
         : <div style={{marginTop: 24}}>
             <h2 className="t-title">Your matches</h2>
-            <p className="muted" style={{margin: '4px 0 12px'}}>Safe for {q.allergies.join(', ') || 'your allergies'} · {plural(q.people, 'person', 'people')} · prices include estimated groceries. You'll create a free account when you book.</p>
+            <p className="muted" style={{margin: '4px 0 12px'}}>{q.allergies.length ? `Chefs who say they can cook around ${q.allergies.join(', ')}` : 'Chefs who fit your answers'} · {plural(q.people, 'person', 'people')} · prices include estimated groceries. You'll create a free account when you book.{q.other_allergies.trim() ? ` Each chef will see "${q.other_allergies.trim()}" and must confirm their menu avoids it.` : ''}</p>
             {wanted && !m.results.some((r: any) => r.chef.id === wanted) && <div style={{marginBottom: 12}}><CoverStatus tone="waiting" title="The chef you picked isn't a match for these answers">They may not cover your area or every allergy and diet you chose. Here are the chefs who do.</CoverStatus></div>}
             <div className="stack">{ordered.slice(0, 6).map((r: any, i: number) => <ChefMatch key={r.chef.id} r={r} m={m} best={i === 0 && r.chef.id !== wanted} chosen={!!wanted && r.chef.id === wanted} onGuest={book} />)}</div>
           </div>)}

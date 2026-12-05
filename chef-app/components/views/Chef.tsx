@@ -2,7 +2,7 @@
 import Link from '../AppLink';
 import {Check} from 'lucide-react';
 import {useState} from 'react';
-import {TIERS, ACTIVE_STATES, clock} from '../../lib/domain.mjs';
+import {TIERS, ACTIVE_STATES, DAY_NAMES, clock, money, weekday, addDays} from '../../lib/domain.mjs';
 import {api, dateLabel, dollarsToCents, formData, hood, plural, timeOf, timeToMin, useApp} from '../lib';
 import {Allergen, Button, Card, Checks, CoverStatus, Empty, Field, FormError, LinkButton, Pill, PhotoPicker, VisitRow} from '../ui';
 
@@ -41,6 +41,8 @@ export function ChefHome() {
   const backup = boot.visits.filter((v: any) => v.relation === 'backup');
   const past = boot.visits.filter((v: any) => v.relation !== 'backup' && v.relation !== 'offer' && !ACTIVE_STATES.includes(v.status)).reverse();
   const standby = boot.availability.filter((a: any) => a.kind === 'standby');
+  const weekEnd = addDays(boot.today, 7);
+  const weekPay = mine.filter((v: any) => v.date <= weekEnd).reduce((t: number, v: any) => t + (v.labor || 0), 0);
   const respond = async (id: string, accept: boolean) => {
     const r = await run(() => api(`visits/${id}/offer`, {method: 'POST', body: {accept}}));
     if (r.accepted) await go(`/visit/${id}`, 'You\'re covering this visit. Send a menu next.'); else { await refresh(); }
@@ -63,18 +65,19 @@ export function ChefHome() {
         <div className="row"><Link prefetch={false} className="tc-btn tc-btn--quiet tc-btn--sm" href={`/visit/${v.id}`}>Read brief</Link>
           <Button small kind="primary" onClick={() => respond(v.id, true)}>Accept</Button><Button small onClick={() => respond(v.id, false)}>Decline</Button></div></li>)}</ul></Card>}
     <div className="metrics" style={{marginBottom: 16}}>
+      <div className="metric"><strong>{money(weekPay)}</strong><span>Your pay, next 7 days</span></div>
       <div className="metric"><strong>{mine.length}</strong><span>Upcoming visits</span></div>
       <div className="metric"><strong>{backup.length}</strong><span>Backup duties</span></div>
       <div className="metric"><strong>{standby.length}</strong><span>Paid standby blocks</span></div>
       <div className="metric"><strong>{c.stats.completed}</strong><span>Completed · {plural(c.stats.cancelled, 'call-out')}</span></div>
     </div>
     <div className="cols cols--even">
-      <Card><h2 className="section-title">Your visits</h2>{mine.length ? <ul className="list list--flush">{mine.map((v: any) => <VisitRow key={v.id} v={v} who="household" />)}</ul>
+      <Card><h2 className="section-title">Your visits</h2>{mine.length ? <ul className="list list--flush">{mine.map((v: any) => <VisitRow key={v.id} v={v} who="household" pay />)}</ul>
         : <Empty title="No visits yet" action={<LinkButton href="/availability">Add availability</LinkButton>}>Add work blocks so households can book you.</Empty>}</Card>
       <Card><h2 className="section-title">You're the backup for</h2><p className="muted">Read these playbooks so you're ready to step in.</p>
         {backup.length ? <ul className="list list--flush">{backup.map((v: any) => <VisitRow key={v.id} v={v} who="household" />)}</ul> : <p className="muted">None right now.</p>}</Card>
     </div>
-    {past.length > 0 && <Card style={{marginTop: 16}}><h2 className="section-title">History</h2><ul className="list list--flush">{past.slice(0, 10).map((v: any) => <VisitRow key={v.id} v={v} who="household" />)}</ul></Card>}
+    {past.length > 0 && <Card style={{marginTop: 16}}><h2 className="section-title">History</h2><ul className="list list--flush">{past.slice(0, 10).map((v: any) => <VisitRow key={v.id} v={v} who="household" pay={v.relation === 'assigned' && v.status === 'completed'} />)}</ul></Card>}
   </>;
 }
 
@@ -82,29 +85,39 @@ export function Availability() {
   const {boot, run, refresh} = useApp();
   const [error, setError] = useState('');
   if (!boot.chef) return <Empty title="Set up your profile first" action={<LinkButton href="/" kind="primary">Set up</LinkButton>} />;
-  const byDate: Record<string, any[]> = {};
-  for (const a of boot.availability) (byDate[a.date] ||= []).push(a);
-  return <>
-    <div className="page-head"><div><h1 className="t-display">Availability</h1><p>Work blocks are bookable. Standby blocks are paid on-call time: you only get a visit when another chef cancels.</p></div></div>
-    <div className="cols">
-      <Card><h2 className="section-title">Upcoming blocks</h2>{Object.keys(byDate).length ? <ul className="list list--flush">{Object.entries(byDate).slice(0, 30).map(([d, list]) =>
-        <li key={d}><strong>{dateLabel(d)}</strong>{list.map(a => <div key={a.id} className="spread" style={{marginTop: 4}}>
-          <span>{clock(a.start_min)}–{clock(a.end_min)} <Pill tone={a.kind === 'standby' ? 'brand' : 'ok'}>{a.kind === 'standby' ? 'Standby' : 'Work'}</Pill></span>
-          <Button small kind="quiet" aria-label={`Remove ${dateLabel(d)} ${clock(a.start_min)} block`} onClick={async () => { await run(() => api('availability/' + a.id, {method: 'DELETE'}), 'Block removed.'); await refresh(); }}>Remove</Button></div>)}</li>)}</ul>
-        : <Empty title="No blocks yet">Add time so households can book you.</Empty>}</Card>
-      <Card as="form" onSubmit={async (e: any) => {
+  // Blocks with the same hours and type are one pattern ("Mon-Fri 9am-7pm"), with the dates inside.
+  const groups: Record<string, any[]> = {};
+  for (const a of boot.availability) (groups[`${a.kind}|${a.start_min}|${a.end_min}`] ||= []).push(a);
+  const patterns = Object.values(groups).map(list => list.sort((x, y) => x.date.localeCompare(y.date)))
+    .sort((x, y) => x[0].date.localeCompare(y[0].date) || x[0].start_min - y[0].start_min);
+  const days = (list: any[]) => { const set = [...new Set(list.map(a => weekday(a.date)))].sort((x, y) => ((x + 6) % 7) - ((y + 6) % 7));
+    return set.length === 5 && !set.includes(0) && !set.includes(6) ? 'Weekdays' : set.length === 7 ? 'Every day' : set.map(d => DAY_NAMES[d].slice(0, 3)).join(', '); };
+  const addCard = <Card as="form" onSubmit={async (e: any) => {
         e.preventDefault(); setError(''); const f = formData(e.currentTarget);
         if (await run(() => api('availability', {method: 'POST', body: {date: f.date, start_min: timeToMin(f.start), end_min: timeToMin(f.end), kind: f.kind, repeat_weeks: Number(f.repeat_weeks)}}), 'Availability added.', setError).catch(() => null)) await refresh();
       }}><h2 className="section-title">Add time</h2>
         <div className="grid2">
-          <Field label="Date"><input type="date" name="date" required min={boot.today} defaultValue={boot.today} /></Field>
+          <Field label="Starting"><input type="date" name="date" required min={boot.today} defaultValue={boot.today} /></Field>
           <Field label="Type"><select name="kind"><option value="work">Work (bookable)</option><option value="standby">Standby (paid on call)</option></select></Field>
           <Field label="From"><input type="time" name="start" defaultValue="09:00" required /></Field>
           <Field label="To"><input type="time" name="end" defaultValue="17:00" required /></Field>
           <Field label="Repeat weekly for"><select name="repeat_weeks">{[1, 2, 4, 8, 12].map(n => <option key={n} value={n}>{plural(n, 'week')}</option>)}</select></Field>
         </div>
         <FormError message={error} />
-        <button className="tc-btn tc-btn--primary">Add block</button></Card>
+        <button className="tc-btn tc-btn--primary">Add block</button></Card>;
+  return <>
+    <div className="page-head"><div><h1 className="t-display">Availability</h1><p>Work blocks are bookable. Standby blocks are paid on-call time: you only get a visit when another chef cancels.</p></div></div>
+    <div className="cols">
+      {addCard}
+      <Card><h2 className="section-title">Your upcoming time</h2>{patterns.length ? <ul className="list list--flush">{patterns.map(list => { const a0 = list[0];
+        return <li key={`${a0.kind}${a0.start_min}${a0.end_min}`}>
+          <div className="spread"><span><strong>{days(list)} · {clock(a0.start_min)}–{clock(a0.end_min)}</strong> <Pill tone={a0.kind === 'standby' ? 'brand' : 'ok'}>{a0.kind === 'standby' ? 'Standby' : 'Work'}</Pill></span></div>
+          <div className="muted" style={{fontSize: 14}}>{plural(list.length, 'block')}, {dateLabel(a0.date)} to {dateLabel(list[list.length - 1].date)}</div>
+          <details className="more" style={{marginTop: 6}}><summary>See or remove dates</summary>
+            <ul className="list list--flush">{list.map(a => <li key={a.id} className="spread"><span>{dateLabel(a.date)}</span>
+              <Button small kind="quiet" aria-label={`Remove ${dateLabel(a.date)} ${clock(a.start_min)} block`} onClick={async () => { await run(() => api('availability/' + a.id, {method: 'DELETE'}), 'Block removed.'); await refresh(); }}>Remove</Button></li>)}</ul></details>
+        </li>; })}</ul>
+        : <Empty title="No time added yet">Add work blocks so households can book you.</Empty>}</Card>
     </div>
   </>;
 }
@@ -113,22 +126,31 @@ export function ChefProfile() {
   const {boot, run, refresh} = useApp();
   const [dishError, setDishError] = useState('');
   const [postPhoto, setPostPhoto] = useState('');
+  const [removed, setRemoved] = useState<any>(null);
   const c = boot.chef;
   if (!c) return <Empty title="Set up your profile first" action={<LinkButton href="/" kind="primary">Set up</LinkButton>} />;
   const cat = boot.catalog;
   return <>
     <div className="page-head"><div><h1 className="t-display">Profile and dishes</h1><p>Menus are built from your dishes. Allergen tags block a dish for allergic households, so be precise.</p></div>
       <LinkButton href={`/chef/${c.id}`}>See public profile</LinkButton></div>
-    <div className="cols">
+    <div className="cols cols--profile">
+      <div className="stack">
+        <Card><h2 className="section-title">Your photo</h2>
+          <p className="muted">A clear, friendly photo of you. Clients book people they can picture in their kitchen.</p>
+          <PhotoPicker label="your photo" shape="round" current={c.photo} onUploaded={async url => { await run(() => api('chef/photo', {method: 'POST', body: {photo: url}}), 'Photo saved.'); await refresh(); }} /></Card>
+        <Card><h2 className="section-title">Profile</h2><ChefForm c={c} /></Card>
+      </div>
       <div className="stack">
         <Card><h2 className="section-title">Dishes</h2>
+          {removed && <div className="undo-bar" role="status"><span>Removed {removed.name}.</span>
+            <Button small onClick={async () => { await run(() => api(`dishes/${removed.id}/restore`, {method: 'POST', body: {}}), 'Dish restored.'); setRemoved(null); await refresh(); }}>Undo</Button></div>}
           {c.dishes.length ? <ul className="list list--flush">{c.dishes.map((d: any) => <li key={d.id} className="spread dish-row">
             <PhotoPicker label="photo" name={d.name} current={d.photo} onUploaded={async url => { await run(() => api(`dishes/${d.id}/photo`, {method: 'POST', body: {photo: url}}), 'Dish photo saved.'); await refresh(); }} />
             <div style={{flex: 1}}>
-            <strong>{d.name}</strong> {d.times_cooked > 0 && <span className="tc-badge"><Check className="tc-icon-sm" aria-hidden="true" />Cooked {d.times_cooked}×</span>}
+            <strong>{d.name}</strong> {d.times_cooked > 0 && <span className="tc-badge"><Check className="tc-icon-sm" aria-hidden="true" />Cooked on {d.times_cooked} Tava {d.times_cooked === 1 ? 'visit' : 'visits'}</span>}
             <div className="muted" style={{fontSize: 13}}>{d.cuisine} · {d.tags.join(', ') || 'no diet tags'}</div>
             {d.allergens.length > 0 && <div className="row" style={{marginTop: 6}}>{d.allergens.map((x: string) => <Allergen key={x} name={x} />)}</div>}</div>
-            <Button small kind="quiet" aria-label={`Remove ${d.name}`} onClick={async () => { await run(() => api('dishes/' + d.id, {method: 'DELETE'}), 'Dish removed.'); await refresh(); }}>Remove</Button></li>)}</ul>
+            <Button small kind="quiet" aria-label={`Remove ${d.name}`} onClick={async () => { await run(() => api('dishes/' + d.id, {method: 'DELETE'})); setRemoved(d); await refresh(); }}>Remove</Button></li>)}</ul>
             : <Empty title="No dishes yet">Add at least three to submit your profile.</Empty>}
           <form style={{marginTop: 16, borderTop: '1px solid var(--line)', paddingTop: 16}} onSubmit={async e => {
             e.preventDefault(); const form = e.currentTarget; setDishError('');
@@ -149,12 +171,6 @@ export function ChefProfile() {
           <Field label="Dish"><select name="dish_id"><option value="">(none)</option>{c.dishes.map((d: any) => <option key={d.id} value={d.id}>{d.name}</option>)}</select></Field>
           <Field label="Caption"><input type="text" name="caption" required maxLength={280} /></Field>
           <button className="tc-btn tc-btn--secondary">Post</button></Card>
-      </div>
-      <div className="stack">
-        <Card><h2 className="section-title">Your photo</h2>
-          <p className="muted">A clear, friendly photo of you. Clients book people they can picture in their kitchen.</p>
-          <PhotoPicker label="your photo" shape="round" current={c.photo} onUploaded={async url => { await run(() => api('chef/photo', {method: 'POST', body: {photo: url}}), 'Photo saved.'); await refresh(); }} /></Card>
-        <Card><h2 className="section-title">Profile</h2><ChefForm c={c} /></Card>
       </div>
     </div>
   </>;

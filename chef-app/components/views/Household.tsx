@@ -5,7 +5,7 @@ import {useEffect, useState} from 'react';
 import {Check, UtensilsCrossed} from 'lucide-react';
 import {TIERS, GROCERY_MODES, DAY_NAMES, ACTIVE_STATES, NEIGHBORHOODS, money, clock, weekday} from '../../lib/domain.mjs';
 import {api, dateLabel, dollarsToCents, firstName, formData, hood, plural, uid, useApp, useLoad, peekSearch, takeReturn, track} from '../lib';
-import {Allergen, Avatar, Button, Card, Checks, CoverStatus, Empty, Field, FitScore, FormError, LinkButton, Pill, PriceBox, PriceLine, ReviewQuote, Stars, TrustBadges, VisitRow} from '../ui';
+import {Allergen, Avatar, Button, Card, Checks, CoverStatus, Empty, Field, FitScore, FormError, LinkButton, PeopleStepper, Pill, PriceBox, PriceLine, ReviewQuote, Stars, TrustBadges, VisitRow} from '../ui';
 
 // ---------- Profile form (onboarding and playbook page) ----------
 // Neighborhood first (out-of-area people learn it before filling anything else), then the safety essentials,
@@ -31,13 +31,14 @@ export function HouseholdForm({h = {} as any, onSaved}: {h?: any, onSaved: (had:
     {outside && !h.id && <div style={{margin: '-4px 0 16px'}}><CoverStatus tone="waiting" title="We're not cooking there yet">The pilot covers Noe Valley, Glen Park and Bernal Heights. Add your name below and we'll email you when we open near you. The rest is optional.</CoverStatus></div>}
     <div className="grid2">
       <Field label="Your name" hint="Or a household name, shown to your chef."><input type="text" name="name" required maxLength={80} defaultValue={h.name || boot.user?.name || ''} placeholder="Alex Chen" autoComplete="name" /></Field>
-      <Field label="People to cook for"><input type="number" name="people" min={1} max={20} required defaultValue={h.people || 1} /></Field>
+      <PeopleStepper name="people" value={h.people || 2} />
     </div>
-    <fieldset><legend>Allergies <span className="muted">· we only show chefs set up for every one</span></legend><Checks name="allergies" options={c.allergens} selected={h.allergies} /></fieldset>
+    <fieldset><legend>Allergies <span className="muted">· we only show chefs set up for every one</span></legend><Checks name="allergies" options={c.allergens} selected={h.allergies} />
+      <Field label="Other allergies" hint="Anything not listed, such as mustard or kiwi. Every chef sees it and must confirm their menu avoids it."><input type="text" name="other_allergies" maxLength={200} defaultValue={h.other_allergies || ''} placeholder="None" /></Field></fieldset>
     <fieldset><legend>Your goals <span className="muted">· optional, shared with your chef</span></legend><Checks name="goals" options={c.goals || []} selected={h.goals} /></fieldset>
     <fieldset><legend>Diets <span className="muted">· chefs must cook every one you pick</span></legend><Checks name="diets" options={c.diets} selected={h.diets} /></fieldset>
     <fieldset><legend>Service you want most</legend><div className="choice-cards">{Object.entries(c.tiers).map(([k, t]: any) =>
-      <label key={k} className="choice"><input type="radio" name="tier" value={k} defaultChecked={tierDefault === k} /><div><strong>{t.name}</strong><span>{t.blurb}{t.mealsPerPerson ? ` About ${t.mealsPerPerson} meals per person.` : ''}</span></div></label>)}</div></fieldset>
+      <label key={k} className="choice"><input type="radio" name="tier" value={k} defaultChecked={tierDefault === k} /><div><strong>{t.name}</strong><span>{t.blurb}{t.mealsPerPerson ? ` About ${plural(t.mealsPerPerson, 'meal')} per person.` : ''}</span></div></label>)}</div></fieldset>
     <details className="more-prefs" open={!!h.id}>
       <summary>More preferences <span className="muted">(optional: cuisines, groceries, budget, kitchen notes)</span></summary>
       <fieldset><legend>Cuisines you love</legend><Checks name="cuisines" options={c.cuisines} selected={h.cuisines} /></fieldset>
@@ -75,12 +76,14 @@ export function HouseholdHome() {
   ];
   const next = upcoming[0];
   return <>
-    {h.waitlisted && <div style={{marginBottom: 16}}><CoverStatus tone="waiting" title={`You're on the waitlist for ${hood(h.neighborhood)}`}>The pilot serves Noe Valley, Glen Park and Bernal Heights so every household has a backup chef nearby. We'll email you when we open near you.</CoverStatus></div>}
+    {h.waitlisted && <div style={{marginBottom: 16}}><CoverStatus tone="waiting" title={`You're on the waitlist for ${hood(h.neighborhood)}`}
+      action={<div className="row" style={{marginTop: 12}}><LinkButton href="/details">Change neighborhood</LinkButton><LinkButton href="/chefs">Browse chefs</LinkButton></div>}>
+      The pilot serves Noe Valley, Glen Park and Bernal Heights so every household has a backup chef nearby. We'll email {boot.user?.email || 'you'} when we open near you.</CoverStatus></div>}
     <div className="page-head">
       <div><h1 className="t-display">{h.name}</h1>
         <p>{hood(h.neighborhood)} · cooking for {h.people}</p>
-        <div className="row" style={{marginTop: 10}}>{h.allergies.length ? h.allergies.map((a: string) => <Allergen key={a} name={a} />) : <span className="muted" style={{fontSize: 14}}>No allergies listed</span>}</div></div>
-      <div className="row"><LinkButton href="/playbook">Playbook</LinkButton>{!h.waitlisted && !plan && <LinkButton href="/match" kind="primary">Find a chef</LinkButton>}</div>
+        <div className="row" style={{marginTop: 10}}>{h.allergies.length || h.other_allergies ? <>{h.allergies.map((a: string) => <Allergen key={a} name={a} />)}{h.other_allergies && <Allergen name={`Also: ${h.other_allergies}`} />}</> : <span className="muted" style={{fontSize: 14}}>No allergies listed</span>}</div></div>
+      <div className="row"><LinkButton href="/details">Edit details</LinkButton>{!h.waitlisted && !plan && <LinkButton href="/match" kind="primary">Find a chef</LinkButton>}</div>
     </div>
     {todo.length > 0 && <Card className="card--sunk" style={{marginBottom: 16}}><h2 className="section-title">Needs you</h2>
       <ul className="list list--flush">{todo.map((t, i) => <li key={i}><Link prefetch={false} href={`/visit/${t.id}`} className="spread" style={{color: 'inherit', textDecoration: 'none'}}><span>{t.text}</span><Pill tone={t.tone}>Open</Pill></Link></li>)}</ul></Card>}
@@ -107,8 +110,8 @@ function NextVisit({v}: {v: any}) {
 
 function PlanCard({plan}: {plan: any}) {
   const {boot, run, refresh, openModal, closeModal, toast} = useApp();
-  if (!plan) return <Card><h2 className="section-title">Your plan</h2><p className="muted">No plan yet. Most households start with a paid trial, then switch to weekly with the same chef.</p>
-    <LinkButton href="/match" kind="primary">See my matches</LinkButton></Card>;
+  if (!plan) return <Card><h2 className="section-title">Your plan</h2><p className="muted">No plan yet. You can start with one trial visit, then switch to weekly with the same chef.</p>
+    {boot.household?.waitlisted ? <LinkButton href="/chefs">Browse chefs</LinkButton> : <LinkButton href="/match" kind="primary">See my matches</LinkButton>}</Card>;
   const change = (op: 'pause' | 'resume' | 'end') => {
     const words = {pause: ['Pause plan', 'Visits more than 48 hours away are cancelled at no charge. Visits inside 48 hours stay on, so your chef is paid.'],
       resume: ['Resume plan', 'We\'ll book your next 4 visits with the same chef.'], end: ['End plan', 'Visits more than 48 hours away are cancelled at no charge. This can\'t be undone.']}[op];
@@ -122,7 +125,7 @@ function PlanCard({plan}: {plan: any}) {
     const m = await run(() => api(`matches?tier=${plan.tier}&grocery_mode=${plan.grocery_mode}`));
     const options = m.results.filter((r: any) => r.chef.id !== plan.chef_id);
     openModal({title: 'Change backup chef', submit: async f => { await run(() => api(`plans/${plan.id}/backup`, {method: 'POST', body: f})); closeModal(); await refresh(); toast('Backup updated.'); },
-      body: <><p className="muted">Only chefs trained for {boot.household.allergies.join(', ') || 'your household'} who cover your area are listed.</p>
+      body: <><p className="muted">Only chefs who say they can cook around {boot.household.allergies.join(', ') || 'your allergies'} and who cover your area are listed.</p>
         <div className="choice-cards" style={{gridTemplateColumns: '1fr'}}>{options.map((r: any) => <label key={r.chef.id} className="choice">
           <input type="radio" name="backup_chef_id" value={r.chef.id} defaultChecked={r.chef.id === plan.backup_chef_id} />
           <div><strong>{r.chef.name}</strong><span>{r.reasons.slice(0, 2).join(' · ')}</span></div></label>)}</div></>});
@@ -148,24 +151,31 @@ export function Match() {
   const {boot, cache} = useApp();
   const params = useSearchParams();
   const wanted = params?.get('chef') || '';
+  // From the "Keep your chef every week?" card: the trial's weekday and time come along, so the same slot is picked.
+  const preferDay = params?.get('day') != null && params.get('day') !== '' ? Number(params.get('day')) : null;
+  const preferAt = params?.get('at') ? Number(params.get('at')) : null;
   const h = boot.household;
-  const [f, setF] = useState(() => cache.matchFilters || {tier: h?.tier, grocery_mode: h?.grocery_mode, window: 'any', days: [] as number[]});
+  const [f, setF] = useState(() => preferDay != null ? {tier: params?.get('tier') || h?.tier, grocery_mode: h?.grocery_mode, window: 'any', days: [preferDay]}
+    : cache.matchFilters || {tier: h?.tier, grocery_mode: h?.grocery_mode, window: 'any', days: [] as number[]});
   const [showAll, setShowAll] = useState(false);
+  const [wideScreen] = useState(() => typeof window !== 'undefined' && window.matchMedia('(min-width: 768px)').matches);
   const [, from, to] = WINDOWS[f.window];
   const [m, error] = useLoad(() => api(`matches?tier=${f.tier}&grocery_mode=${f.grocery_mode}&days=${f.days.join(',')}&from=${from}&to=${to}`), [f.tier, f.grocery_mode, f.window, f.days.join(',')]);
   if (!h) return <Empty title="Tell us about your household first" action={<LinkButton href="/" kind="primary">Start</LinkButton>} />;
   const set = (patch: any) => { const next = {...f, ...patch}; cache.matchFilters = next; setF(next); setShowAll(false); };
   useEffect(() => { if (m && !m.waitlisted) track('matches_view', {source: 'account', results: String(m.results.length)}); }, [!!m]); // eslint-disable-line react-hooks/exhaustive-deps
-  if (m?.waitlisted) return <Card><h1 className="t-title">We're not in {m.neighborhood} yet</h1><p className="muted" style={{marginTop: 8}}>You're on the waitlist. The pilot covers Noe Valley, Glen Park and Bernal Heights so every household has a backup chef nearby.</p></Card>;
+  if (m?.waitlisted) return <Card><h1 className="t-title">We're not in {m.neighborhood} yet</h1><p className="muted" style={{marginTop: 8}}>You're on the waitlist. The pilot covers Noe Valley, Glen Park and Bernal Heights so every household has a backup chef nearby. We'll email {boot.user?.email || 'you'} when we open near you.</p>
+    <div className="row" style={{marginTop: 12}}><LinkButton href="/details" kind="primary">Change neighborhood</LinkButton><LinkButton href="/chefs">Browse chefs anyway</LinkButton></div></Card>;
   // A chef they picked before signing up goes first, so they land where they left off.
   const ordered = m ? (wanted ? [...m.results.filter((r: any) => r.chef.id === wanted), ...m.results.filter((r: any) => r.chef.id !== wanted)] : m.results) : [];
   const wantedMissing = !!(m && wanted && !m.results.some((r: any) => r.chef.id === wanted));
   const shown = showAll ? ordered : ordered.slice(0, 5);
   return <>
     <div className="page-head"><div><h1 className="t-display">Your matches</h1>
-      <p>Safe for {h.allergies.join(', ') || 'your allergies'}{h.diets.length ? ` · ${h.diets.join(', ')}` : ''} · {plural(h.people, 'person', 'people')}. Prices include estimated groceries.</p></div></div>
+      <p>{h.allergies.length ? `Chefs who say they can cook around ${h.allergies.join(', ')}` : 'Chefs who fit your profile'}{h.diets.length ? ` · ${h.diets.join(', ')}` : ''} · {plural(h.people, 'person', 'people')}. Prices include estimated groceries.</p></div></div>
     {wantedMissing && <div style={{marginBottom: 12}}><CoverStatus tone="waiting" title="The chef you picked isn't a match for your profile">They may not cover your area or every allergy and diet you listed. Here are the chefs who do.</CoverStatus></div>}
-    <div className="filters">
+    <details className="filters" open={wideScreen}>
+      <summary className="filters__summary"><span>Filters</span><span className="muted">{(TIERS as any)[f.tier]?.name} · {(GROCERY_MODES as any)[f.grocery_mode]?.name} · {WINDOWS[f.window][0]}{f.days.length ? ` · ${f.days.map((d: number) => DAY_NAMES[d].slice(0, 3)).join(', ')}` : ''}</span></summary>
       <div className="filters__grid">
         <Field label="Service"><select value={f.tier} onChange={e => set({tier: e.target.value})}>{Object.entries(TIERS).map(([k, t]: any) => <option key={k} value={k}>{t.name} ({t.hours}h)</option>)}</select></Field>
         <Field label="Groceries"><select value={f.grocery_mode} onChange={e => set({grocery_mode: e.target.value})}>{Object.entries(GROCERY_MODES).map(([k, g]: any) => <option key={k} value={k}>{g.name}</option>)}</select></Field>
@@ -174,19 +184,19 @@ export function Match() {
       <div className="field__label" style={{marginBottom: 6}}>Days that work</div>
       <div className="tc-slots" role="group" aria-label="Days that work">{[1, 2, 3, 4, 5, 6, 0].map(d =>
         <button key={d} type="button" className="tc-slot" aria-pressed={f.days.includes(d)} onClick={() => set({days: f.days.includes(d) ? f.days.filter((x: number) => x !== d) : [...f.days, d]})}>{DAY_NAMES[d].slice(0, 3)}</button>)}</div>
-      {m?.excluded > 0 && <p className="muted" style={{fontSize: 14, margin: 0}}>{plural(m.excluded, 'chef')} hidden: they don't cover your area, service, allergies or diet.</p>}
-    </div>
+    </details>
+    {m?.excluded > 0 && <p className="muted" style={{fontSize: 14, margin: '0 0 12px'}}>{plural(m.excluded, 'chef')} hidden: they don't cover your area, service, allergies or diet.</p>}
     {error ? <Empty title="Couldn't load matches">{error}</Empty> : !m ? <div className="stack"><div className="skeleton" /><div className="skeleton" /></div>
       : !m.results.length ? <Empty title="No chefs fit yet">Try another service or more days. Allergies always stay a hard filter.</Empty>
-      : <div className="stack">{shown.map((r: any, i: number) => <ChefMatch key={r.chef.id} r={r} best={i === 0 && r.chef.id !== wanted} chosen={!!wanted && r.chef.id === wanted} m={m} />)}
+      : <div className="stack">{shown.map((r: any, i: number) => <ChefMatch key={r.chef.id} r={r} best={i === 0 && r.chef.id !== wanted} chosen={!!wanted && r.chef.id === wanted} m={m} preferAt={r.chef.id === wanted ? preferAt : null} />)}
         {m.results.length > shown.length && <div style={{textAlign: 'center'}}><Button onClick={() => setShowAll(true)}>Show {plural(m.results.length - shown.length, 'more chef')}</Button></div>}</div>}
   </>;
 }
 
 // onGuest: a visitor without an account. Booking buttons hand off to sign-up instead of opening a sheet.
-export function ChefMatch({r, best, chosen = false, m, onGuest}: {r: any, best: boolean, chosen?: boolean, m: any, onGuest?: (r: any) => void}) {
+export function ChefMatch({r, best, chosen = false, m, onGuest, preferAt = null}: {r: any, best: boolean, chosen?: boolean, m: any, onGuest?: (r: any) => void, preferAt?: number | null}) {
   const {boot, run, openModal, closeModal, go} = useApp();
-  const [slot, setSlot] = useState(0);
+  const [slot, setSlot] = useState(() => { if (preferAt == null) return 0; const i = r.openings.findIndex((o: any) => o.start_min === preferAt); return i >= 0 ? i : 0; });
   const q = r.quote, first = firstName(r.chef.name), picked = r.openings[slot];
   const addressFields = boot.household?.address ? null : <>
     <Field label="Address where your chef will cook"><input type="text" name="address" required maxLength={160} autoComplete="street-address" /></Field>
@@ -214,7 +224,7 @@ export function ChefMatch({r, best, chosen = false, m, onGuest}: {r: any, best: 
     openModal({title: 'Start a weekly plan', submitLabel: 'Start plan', body: <>
       <p><strong>{r.chef.name}</strong> · {(TIERS as any)[m.tier].name} · {DAY_NAMES[weekday(picked.date)]}s at {clock(picked.start_min)}, starting {dateLabel(picked.date)}.</p>
       <Field label="How often"><select name="cadence"><option value="weekly">Every week</option><option value="biweekly">Every other week</option></select></Field>
-      <Field label="Backup chef" hint={`Used with the guaranteed backup below. Briefed on your playbook; steps in if ${first} can't make it.`}><select name="backup_chef_id"><option value="">Choose the best available for me</option>
+      <Field label="Backup chef" hint={`Used with the backup chef guarantee below. Briefed on your playbook; steps in if ${first} can't make it.`}><select name="backup_chef_id"><option value="">Choose the best available for me</option>
         {others.map((o: any) => <option key={o.chef.id} value={o.chef.id}>{o.chef.name}</option>)}</select></Field>
       {addressFields}
       <PriceBox q={q} backupDefault={true} perVisitNote="per visit" />
@@ -228,12 +238,12 @@ export function ChefMatch({r, best, chosen = false, m, onGuest}: {r: any, best: 
   const tiles = [...verified, ...r.chef.dishes.filter((d: any) => !d.times_cooked)].slice(0, 3);
   return <article className={'card match' + (chosen ? ' match--picked' : '')}>
     <div className="photos" aria-hidden="true">{[0, 1, 2].map(i => <div key={i} className={tiles[i]?.photo ? 'has-photo' : ''}>{tiles[i] ? (tiles[i].photo
-      ? <><img src={tiles[i].photo} alt="" loading="lazy" />{tiles[i].times_cooked > 0 && i === 0 && <span className="tile-verified">Cooked {tiles[i].times_cooked}×</span>}<span className="photo-caption">{tiles[i].name}</span></>
-      : <span>{tiles[i].times_cooked > 0 && i === 0 && <span className="tile-verified">Cooked {tiles[i].times_cooked}×</span>}
+      ? <><img src={tiles[i].photo} alt="" loading="lazy" />{tiles[i].times_cooked > 0 && i === 0 && <span className="tile-verified">Cooked on {tiles[i].times_cooked} Tava {tiles[i].times_cooked === 1 ? 'visit' : 'visits'}</span>}<span className="photo-caption">{tiles[i].name}</span></>
+      : <span>{tiles[i].times_cooked > 0 && i === 0 && <span className="tile-verified">Cooked on {tiles[i].times_cooked} Tava {tiles[i].times_cooked === 1 ? 'visit' : 'visits'}</span>}
       <UtensilsCrossed className="tc-icon" />{tiles[i].name}</span>) : <UtensilsCrossed className="tc-icon" />}</div>)}</div>
     <div className="match__body">
       <div className="match__head"><Avatar name={r.chef.name} photo={r.chef.photo} />
-        <div className="match__who"><div className="row" style={{gap: 8}}><h2 className="tc-card__name">{r.chef.name}</h2>{chosen && <span className="tc-badge tc-badge--brand">The chef you picked</span>}{best && <span className="tc-badge tc-badge--brand">Best match</span>}</div>
+        <div className="match__who"><div className="row" style={{gap: 8}}><h2 className="tc-card__name">{r.chef.name}</h2>{chosen && <span className="tc-badge tc-badge--brand">The chef you picked</span>}</div>
           <p className="tc-card__meta">{money(r.chef.hourly_rate)}/hr · {hood(r.chef.home_neighborhood)} · <Stars rating={r.stats.rating} n={r.stats.reviews} /></p></div>
         <FitScore score={r.score} /></div>
       <TrustBadges chef={r.chef} stats={r.stats} />
@@ -248,13 +258,13 @@ export function ChefMatch({r, best, chosen = false, m, onGuest}: {r: any, best: 
       <details className="more"><summary>Menu, price breakdown and more about {first}</summary>
         <p style={{margin: '0 0 12px'}}>{r.chef.bio}</p>
         {r.reasons.length > 3 && <ul className="tc-reasons" style={{marginBottom: 12}}>{r.reasons.slice(3).map((x: string) => <li key={x}><Check className="tc-icon-sm" aria-hidden="true" />{x}</li>)}</ul>}
-        <div className="dish-chips">{r.chef.dishes.map((d: any) => <span key={d.id} className="dish-chip">{d.times_cooked > 0 && <Check className="tc-icon-sm" aria-label="cooked on real visits" />}{d.name}</span>)}</div>
+        <div className="dish-chips">{r.chef.dishes.map((d: any) => <span key={d.id} className="dish-chip">{d.times_cooked > 0 && <Check className="tc-icon-sm" aria-label="cooked on Tava visits" />}{d.name}</span>)}</div>
         <table className="lines" style={{marginTop: 12}}><tbody>
           <tr><td>Chef labor ({(q.minutes / 60).toFixed(1)}h)</td><td>{money(q.labor)}</td></tr>
           <tr><td>Platform fee</td><td>{money(q.fee)}</td></tr>
           {q.groceryDeposit > 0 && <tr><td>Groceries <span className="muted">(estimate, billed at cost from receipts)</span></td><td>{money(q.groceryDeposit)}</td></tr>}
           <tr className="total"><td>Estimated total per visit</td><td>{money(q.labor + q.fee + q.groceryDeposit)}</td></tr>
-          <tr><td>Optional guaranteed backup</td><td>+{money(q.reliabilityFee)}</td></tr></tbody></table>
+          <tr><td>Backup chef guarantee (optional)</td><td>+{money(q.reliabilityFee)}</td></tr></tbody></table>
         <Link prefetch={false} href={`/chef/${r.chef.id}`} style={{display: 'inline-block', marginTop: 8, fontWeight: 650}}>Full profile and dishes</Link>
       </details>
     </div>
@@ -284,7 +294,18 @@ export function Playbook() {
           <Button small kind="quiet" aria-label={`Remove ${p.text}`} onClick={async () => { await run(() => api('playbook/' + p.id, {method: 'DELETE'}), 'Removed.'); await refresh(); }}>Remove</Button></li>)}</ul>
           : <Empty title="Nothing yet">Add favorites, things to avoid and kitchen notes.</Empty>}
       </Card>
-      <Card><h2 className="section-title">Household profile</h2><HouseholdForm h={h} onSaved={() => {}} /></Card>
+      <Card><h2 className="section-title">Allergies, address and details</h2><p className="muted">These live on their own page now.</p><LinkButton href="/details">Edit your details</LinkButton></Card>
     </div>
+  </>;
+}
+
+// Allergies, address, people and preferences: settings, kept apart from the Playbook notes.
+export function Details() {
+  const {boot} = useApp();
+  const h = boot.household;
+  if (!h) return <Empty title="Tell us about your household first" action={<LinkButton href="/" kind="primary">Start</LinkButton>} />;
+  return <>
+    <div className="page-head"><div><h1 className="t-display">Your details</h1><p>Allergies, address, household size and what you like. Chefs see what they need before each visit.</p></div></div>
+    <Card><HouseholdForm h={h} onSaved={() => {}} /></Card>
   </>;
 }

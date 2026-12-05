@@ -49,7 +49,9 @@ export const GROCERY_MODES = {
 export const DIETS = ['vegetarian', 'vegan', 'pescatarian', 'gluten-free', 'dairy-free', 'halal', 'kosher-style', 'low-carb', 'high-protein'];
 export const ALLERGENS = ['peanuts', 'tree nuts', 'shellfish', 'fish', 'eggs', 'milk', 'wheat', 'soy', 'sesame'];
 // Goals are what the household is eating for. Shown to chefs in the brief; not a hard filter.
+// 'high protein' stays accepted for profiles saved before it was folded into the high-protein diet, but isn't offered.
 export const GOALS = ['eat cleaner', 'high protein', 'build muscle', 'lose weight', 'more vegetables', 'balanced macros', 'home-style or heritage cooking', 'try new cuisines'];
+export const GOALS_OFFERED = GOALS.filter(g => g !== 'high protein');
 export const CUISINES = ['californian', 'italian', 'mexican', 'indian', 'japanese', 'chinese', 'korean', 'thai', 'mediterranean', 'middle eastern', 'french', 'american', 'west african'];
 
 export const FEE_RATE = 0.15;            // platform fee on labor (hypothesis)
@@ -240,8 +242,9 @@ export function scoreChef(chef, need, stats = {}, {slotFit = null} = {}) {
   const vCuisines = new Set(verified.filter(d => cuisines.includes(d.cuisine)).map(d => d.cuisine));
   const dCuisines = new Set(dishes.filter(d => cuisines.includes(d.cuisine) && !vCuisines.has(d.cuisine)).map(d => d.cuisine));
   score += Math.min(vCuisines.size, 3) * 10 + Math.min(dCuisines.size, 3) * 3;
-  if (vCuisines.size) reasons.push(`Has cooked ${[...vCuisines].join(', ')} on real visits`);
-  if (dCuisines.size) reasons.push(`Also offers ${[...dCuisines].join(', ')}`);
+  const title = c => c.replace(/\b\w/g, x => x.toUpperCase());
+  if (vCuisines.size) reasons.push(`Has cooked ${[...vCuisines].map(title).join(', ')} on Tava visits`);
+  if (dCuisines.size) reasons.push(`Also offers ${[...dCuisines].map(title).join(', ')}`);
   if (diets.length) {
     const fits = d => diets.every(x => (d.tags || []).includes(x)) && !(d.allergens || []).some(a => allergies.includes(a));
     const vFit = verified.filter(fits).length, dFit = dishes.filter(fits).length - vFit;

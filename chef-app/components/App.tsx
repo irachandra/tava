@@ -6,7 +6,7 @@ import {Bell} from 'lucide-react';
 import {AppProvider, useApp, api, timeOf, dateLabel, rememberReturn, initials} from './lib';
 import {Avatar, Button, Empty, Loading} from './ui';
 import {Landing, LoginLink, BrowseChefs, SignIn, CookPage, GuestStart} from './views/Guest';
-import {HouseholdHome, Match, Playbook} from './views/Household';
+import {Details, HouseholdHome, Match, Playbook} from './views/Household';
 import {ChefHome, Availability, ChefProfile} from './views/Chef';
 import {OpsHome} from './views/Ops';
 import {Feed, PublicChef} from './views/Feed';
@@ -65,13 +65,13 @@ function Route({path, role}: {path: string, role: string}) {
   if (a === 'visit' && b) return role === 'guest' ? <SignInFirst path={path} /> : <Visit id={b} />;
   const views: Record<string, Record<string, () => React.ReactNode>> = {
     guest: {'': () => <Landing />},
-    household: {'': () => <HouseholdHome />, match: () => <Match />, playbook: () => <Playbook />},
+    household: {'': () => <HouseholdHome />, match: () => <Match />, playbook: () => <Playbook />, details: () => <Details />},
     chef: {'': () => <ChefHome />, availability: () => <Availability />, profile: () => <ChefProfile />},
     ops: {'': () => <OpsHome />},
   };
   const view = views[role][a];
   if (view) return <>{view()}</>;
-  return role === 'guest' && ['match', 'playbook', 'availability', 'profile'].includes(a) ? <SignInFirst path={path} />
+  return role === 'guest' && ['match', 'playbook', 'details', 'availability', 'profile'].includes(a) ? <SignInFirst path={path} />
     : <Empty page title="Page not found" action={<Link prefetch={false} className="tc-btn tc-btn--secondary" href="/">Go home</Link>}>That link may be old or mistyped.</Empty>;
 }
 
@@ -107,6 +107,7 @@ function Account() {
     const switchTo = async (id: string) => { await run(() => api('session', {method: 'POST', body: {user_id: id}})); closeModal(); await refresh(); router.push('/'); };
     openModal({title: u.name, body: <div className="stack">
       <p className="muted">{({household: 'Household', chef: 'Chef', ops: 'Operations'} as any)[u.role]} · {u.email}</p>
+      {u.role === 'household' && <Button kind="secondary" onClick={() => { closeModal(); router.push('/details'); }}>Your details: allergies, address, household</Button>}
       <p className="muted" style={{fontSize: 14}}>Questions or a problem with a visit? Open the visit and use "Allergy or safety problem" or "Report an issue".</p>
       {boot.demo && <DemoAccounts accounts={accounts} onPick={switchTo} />}
       <Button kind="secondary" onClick={async () => { await api('session', {method: 'DELETE'}); closeModal(); await refresh(); toast('Signed out.'); router.push('/'); }}>Sign out</Button>

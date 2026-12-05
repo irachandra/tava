@@ -1,13 +1,13 @@
 'use client';
 import Link from '../AppLink';
 import {ChevronLeft, Phone, Star, TriangleAlert} from 'lucide-react';
-import {BRAND, TIERS, CHECKLIST, money, clock, allergenConflicts} from '../../lib/domain.mjs';
+import {BRAND, TIERS, CHECKLIST, DAY_NAMES, money, clock, allergenConflicts, weekday as weekdayOf} from '../../lib/domain.mjs';
 import {api, dateLabel, dollarsToCents, firstName, formData, hood, longDate, timeOf, useApp, useLoad} from '../lib';
 import {Allergen, AllergenAlert, Avatar, Button, Card, CoverStatus, Empty, Field, Loading, Pill, StatusPill, VisitSteps} from '../ui';
 
 export function Visit({id}: {id: string}) {
   const app = useApp();
-  const {run, refresh, openModal, closeModal, go, toast} = app;
+  const {boot, run, refresh, openModal, closeModal, go, toast} = app;
   const [v, error, reload] = useLoad(() => api('visits/' + id), [id]);
   if (error) return <Empty page title="Couldn't open this visit" action={<Link prefetch={false} className="tc-btn tc-btn--secondary" href="/">Go home</Link>}>{error}</Empty>;
   if (!v) return <Loading />;
@@ -36,10 +36,12 @@ export function Visit({id}: {id: string}) {
       action={<div className="row" style={{marginTop: 12}}><Button kind="primary" onClick={async () => { await post('groceries', {approve: true}); await done('Approved.'); }}>Approve {money(v.grocery_overage_pending)}</Button>
         <Button onClick={async () => { await post('groceries', {approve: false}); await done('Disputed. Our team will review it.'); }}>Dispute</Button></div>}>
       Receipts came to {money(v.grocery_actual)}, which is {money(v.grocery_overage_pending)} over your {money(v.grocery_cap)} limit.</CoverStatus>);
+    // After a trial the next step is the weekly plan, so it comes first, pre-set to the trial's day and time.
+    if (v.status === 'completed' && v.chef && v.trial && !boot.plans?.some((p: any) => p.chef_id === v.chef_id && p.status === 'active')) actions.push(<Card key="again" className="card--keep"><h2 className="section-title">Keep {firstName(v.chef.name)} every week?</h2>
+      <p className="muted">Same day and time as your trial: {DAY_NAMES[weekdayOf(v.date)]}s at {clock(v.start_min)}. You can change it before you confirm. Add the backup chef guarantee and a second chef is briefed too.</p>
+      <Link prefetch={false} className="tc-btn tc-btn--primary" href={`/match?chef=${v.chef.id}&tier=${v.tier}&day=${weekdayOf(v.date)}&at=${v.start_min}`}>Start a weekly plan with {firstName(v.chef.name)}</Link></Card>);
     if (v.status === 'completed' && !v.rating && v.chef) actions.push(<RateCard key="r" v={v} onDone={done} />);
     if (v.rating) actions.push(<Card key="rated" className="card--sunk"><p style={{margin: 0}}>You rated this visit {v.rating} out of 5.{v.review ? ` "${v.review}"` : ''}</p></Card>);
-    if (v.status === 'completed' && v.chef && v.trial) actions.push(<Card key="again"><h2 className="section-title">Keep {firstName(v.chef.name)} every week?</h2>
-      <p className="muted">Pick a weekly day and time with them. Add the guaranteed backup and a second chef is briefed too.</p><Link prefetch={false} className="tc-btn tc-btn--primary" href={`/match?chef=${v.chef.id}`}>Start a weekly plan with {firstName(v.chef.name)}</Link></Card>);
   }
   if (a === 'chef') {
     const go_ = v.grocery_mode === 'chef_shops' ? 'Start shopping' : 'Start cooking';
@@ -74,14 +76,25 @@ export function Visit({id}: {id: string}) {
     {v.menu_note && <p className="muted" style={{marginTop: 8}}>Chef's note: {v.menu_note}</p>}
     {a === 'chef' && v.menu.length > 0 && ['menu_proposed', 'menu_approved'].includes(v.status) && !v.menu_feedback && <Button small style={{marginTop: 12}} onClick={() => proposeMenu(app, v, reload)}>Revise menu</Button>}
   </Card>;
-  const moneyCard = <Card><h2 className="section-title">Money</h2><table className="lines"><tbody>
-    <tr><td>Chef labor</td><td>{money(v.labor)}</td></tr><tr><td>Platform fee</td><td>{money(v.fee)}</td></tr>
-    {v.reliability_fee > 0 && <tr><td>Reliability plan</td><td>{money(v.reliability_fee)}</td></tr>}
-    {v.grocery_mode === 'chef_shops' ? <><tr><td>Grocery deposit</td><td>{money(v.grocery_deposit)}</td></tr><tr><td>Groceries spent</td><td>{v.receipts.length ? money(v.grocery_actual) : 'Not yet'}</td></tr></>
-      : <tr><td>Groceries</td><td>You provide them</td></tr>}
-    {v.grocery_true_up != null && <tr className="total"><td>{v.grocery_true_up > 0 ? 'Grocery balance due' : 'Grocery refund'}</td><td>{money(Math.abs(v.grocery_true_up))}</td></tr>}
-    {v.status === 'cancelled' && <tr className="total"><td>Cancellation charge</td><td>{money(v.cancel_labor)}</td></tr>}
-  </tbody></table>
+  // One name per charge, the same as the booking sheet; a total the household can compare with what they booked.
+  const shops = v.grocery_mode === 'chef_shops';
+  const settled = v.grocery_true_up != null;
+  const groceries = shops ? (settled ? v.grocery_actual : v.grocery_deposit) : 0;
+  const total = v.labor + v.fee + (v.reliability_fee || 0) + groceries;
+  const moneyCard = <Card><h2 className="section-title">{a === 'chef' ? 'Your pay' : 'Money'}</h2>
+    {a === 'chef' ? <><table className="lines"><tbody>
+      <tr className="total"><td>You earn</td><td>{money(v.status === 'cancelled' ? v.cancel_labor : v.labor)}</td></tr>
+      {shops && <tr><td>Groceries paid back to you</td><td>{v.receipts.length ? `${money(v.grocery_actual)} (your receipts)` : `up to ${money(v.grocery_cap || v.grocery_deposit)} with receipts`}</td></tr>}
+    </tbody></table><p className="muted" style={{fontSize: 13, margin: '8px 0 0'}}>Tava's fee is paid by the household on top of your rate.</p></>
+    : <table className="lines"><tbody>
+      <tr><td>Chef</td><td>{money(v.labor)}</td></tr><tr><td>Platform fee</td><td>{money(v.fee)}</td></tr>
+      {v.reliability_fee > 0 && <tr><td>Backup chef guarantee</td><td>{money(v.reliability_fee)}</td></tr>}
+      {shops ? <tr><td>{settled ? 'Groceries (from receipts)' : v.receipts.length ? 'Groceries (receipts so far)' : 'Groceries (estimate, billed at cost)'}</td><td>{money(settled || !v.receipts.length ? groceries : v.grocery_actual)}</td></tr>
+        : <tr><td>Groceries</td><td>You provide them</td></tr>}
+      {v.status !== 'cancelled' && <tr className="total"><td>{settled ? 'Final total' : 'Total booked'}</td><td>{money(total)}</td></tr>}
+      {settled && v.grocery_true_up !== 0 && <tr><td>{v.grocery_true_up > 0 ? 'Grocery balance due' : 'Grocery refund'}</td><td>{money(Math.abs(v.grocery_true_up))}</td></tr>}
+      {v.status === 'cancelled' && <tr className="total"><td>Cancellation charge</td><td>{money(v.cancel_labor)}</td></tr>}
+    </tbody></table>}
     {v.receipts.length > 0 && <ul className="list" style={{marginTop: 8}}>{v.receipts.map((r: any) => <li key={r.id} className="spread"><span>{r.store}</span><span>{money(r.amount)}</span></li>)}</ul>}
     {a === 'chef' && v.grocery_mode === 'chef_shops' && ['shopping', 'cooking', 'completed'].includes(v.status) && <form className="row" style={{alignItems: 'flex-end', marginTop: 12}} onSubmit={async e => {
       e.preventDefault(); const f = formData(e.currentTarget);
@@ -102,7 +115,8 @@ export function Visit({id}: {id: string}) {
   const brief = <Card><h2 className="section-title">{isChefSide ? 'Household brief' : 'What your chef sees'}</h2>
     {conflicts.length > 0 && <AllergenAlert title="Menu conflicts with an allergy">{conflicts.map((c: any) => `${c.dish} contains ${c.allergen}`).join('. ')}.</AllergenAlert>}
     <div className="field__label" style={{marginTop: 4}}>Allergies</div>
-    <div className="row" style={{margin: '6px 0 12px'}}>{h.allergies.length ? h.allergies.map((x: string) => <Allergen key={x} name={x} state={conflicts.some((c: any) => c.allergen === x) ? 'conflict' : undefined} />) : <span className="muted">None listed</span>}</div>
+    <div className="row" style={{margin: '6px 0 12px'}}>{h.allergies.length ? h.allergies.map((x: string) => <Allergen key={x} name={x} state={conflicts.some((c: any) => c.allergen === x) ? 'conflict' : undefined} />) : !h.other_allergies && <span className="muted">None listed</span>}</div>
+    {h.other_allergies && <AllergenAlert title="Other allergies">{h.other_allergies}. {isChefSide ? 'Not covered by the automatic check: read every dish yourself. You confirm this when you send the menu.' : 'Your chef confirms their menu avoids these before sending it.'}</AllergenAlert>}
     {h.goals?.length > 0 && <><div className="field__label">Goals</div><div className="row" style={{margin: '6px 0 12px'}}>{h.goals.map((x: string) => <Allergen key={x} name={x} />)}</div></>}
     {h.diets.length > 0 && <><div className="field__label">Diets</div><div className="row" style={{margin: '6px 0 12px'}}>{h.diets.map((x: string) => <Allergen key={x} name={x} />)}</div></>}
     {h.dislikes && <p><strong>Dislikes:</strong> {h.dislikes}</p>}
@@ -129,7 +143,7 @@ export function Visit({id}: {id: string}) {
   const safety = (a === 'household' || a === 'chef') && !['cancelled'].includes(v.status) && <Card className="safety-card"><div className="row" style={{alignItems: 'flex-start', gap: 12}}>
     <TriangleAlert className="tc-icon" aria-hidden="true" /><div style={{flex: 1}}><h2 className="section-title" style={{margin: 0}}>Allergy or safety problem?</h2>
       <p className="muted" style={{margin: '4px 0 12px'}}>In an emergency, call 911 first. Then tell us right away.</p>
-      <div className="row"><Button kind="danger" small onClick={() => openReport('allergy')}>Report it now</Button>
+      <div className="row"><Button kind="allergy" small onClick={() => openReport('allergy')}>Report it now</Button>
         {BRAND.supportPhone && <a className="tc-btn tc-btn--secondary tc-btn--sm" href={`tel:${BRAND.supportPhone}`}><Phone className="tc-icon-sm" aria-hidden="true" />Call {BRAND.name}</a>}</div></div></div></Card>;
   const callOut = a === 'chef' && ['scheduled', 'menu_proposed', 'menu_approved'].includes(v.status) && <Card className="card--sunk"><h2 className="section-title">Can't make it?</h2>
     <p className="muted">Calling out sends this visit to your backup right away, then standby chefs. It counts against your reliability.</p>
@@ -172,17 +186,20 @@ async function proposeMenu(app: any, v0: any, reload: () => void) {
   const v = await run(() => api('visits/' + v0.id));
   const chosen = new Set(v.menu.map((m: any) => m.id));
   openModal({title: 'Propose a menu', wide: true, submitLabel: 'Send menu', body: <>
+    {v.household.other_allergies && <AllergenAlert title="Other allergies">{v.household.other_allergies}. The automatic check can't see these: read each dish yourself.</AllergenAlert>}
     <p className="muted">Dishes containing {v.household.allergies.join(', ') || 'a household allergen'} are blocked.{v.household.diets.length ? ` Diets: ${v.household.diets.join(', ')}.` : ''}</p>
     {v.menu_feedback && <p><strong>Household asked:</strong> {v.menu_feedback}</p>}
     <div>{v.chef_dishes.map((d: any) => {
       const bad = allergenConflicts([d], v.household.allergies), gap = v.household.diets.filter((x: string) => !d.tags.includes(x));
       return <label key={d.id} className={'dish-pick' + (bad.length ? ' blocked' : '')}><input type="checkbox" name="dish_ids" value={d.id} disabled={bad.length > 0} defaultChecked={!bad.length && chosen.has(d.id)} />
         <div><strong>{d.name}</strong><span className="muted" style={{fontSize: 13}}>{d.cuisine}{d.allergens.length ? ` · contains ${d.allergens.join(', ')}` : ''}</span>
-          {bad.length > 0 ? <span className="danger-text">Blocked: contains {bad.map((b: any) => b.allergen).join(', ')}</span> : gap.length > 0 && <span className="wait-text">Not tagged {gap.join(', ')}</span>}</div></label>;
+          {bad.length > 0 ? <span className="allergy-text">Blocked: contains {bad.map((b: any) => b.allergen).join(', ')}</span> : gap.length > 0 && <span className="wait-text">Not tagged {gap.join(', ')}</span>}</div></label>;
     })}<input type="checkbox" name="dish_ids" value="" hidden readOnly /></div>
+    {v.household.other_allergies && <label className="check-row ack-row"><input type="checkbox" name="ack_other_allergies" required />
+      <span>I've checked: none of these dishes contain <strong>{v.household.other_allergies}</strong>.</span></label>}
     <Field label="Note to the household"><textarea name="note" maxLength={400} placeholder="Swapped in a lighter soup this week" /></Field></>,
     submit: async (f: any) => {
-      const r = await run(() => api(`visits/${v.id}/menu`, {method: 'POST', body: {dish_ids: (f.dish_ids || []).filter(Boolean), note: f.note, version: v.version}}));
+      const r = await run(() => api(`visits/${v.id}/menu`, {method: 'POST', body: {dish_ids: (f.dish_ids || []).filter(Boolean), note: f.note, version: v.version, ack_other_allergies: !!f.ack_other_allergies}}));
       closeModal(); toast(r.warnings.length ? `Menu sent. Note: ${r.warnings.join(', ')} not tagged for every household diet.` : 'Menu sent for approval.');
       await refresh(); reload();
     }});

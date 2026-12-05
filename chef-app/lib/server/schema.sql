@@ -169,3 +169,6 @@ DO $$ DECLARE t text; BEGIN
 END $$;
 
 INSERT INTO schema_version(version, applied_at) VALUES (1, to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')) ON CONFLICT (version) DO NOTHING;
+
+-- Allergies outside the listed set: free text shown to the chef, who must confirm before sending a menu.
+ALTER TABLE households ADD COLUMN IF NOT EXISTS other_allergies text NOT NULL DEFAULT '';

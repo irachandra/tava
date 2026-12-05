@@ -13,7 +13,8 @@
 .tc-btn--secondary { background: var(--surface-300); color: var(--ink); border-color: var(--line-strong); }
 .tc-btn--secondary:hover { background: var(--surface-200); }
 .tc-btn--quiet { background: transparent; color: var(--brand-strong); padding: 0 var(--space-3); }
-.tc-btn--danger { background: var(--beet); color: var(--on-beet); }
+.tc-btn--danger { background: var(--ink); color: var(--surface-100); }
+.tc-btn--allergy { background: var(--beet); color: var(--on-beet); }
 .tc-btn[disabled] { opacity: .45; cursor: not-allowed; }
 .tc-btn--sm { min-height: 36px; padding: 0 var(--space-4); }
 
@@ -28,7 +29,7 @@
 /* Trust badge */
 .tc-badges { display: flex; flex-wrap: wrap; gap: var(--space-2); }
 .tc-badge { display: inline-flex; align-items: center; gap: var(--space-1); padding: 3px 10px 3px 8px; border-radius: var(--radius-pill);
-  background: var(--basil-tint); color: var(--basil); font: 600 12px/16px var(--font-sans); letter-spacing: .4px; text-transform: uppercase; }
+  background: var(--basil-tint); color: var(--basil); font: 600 13px/18px var(--font-sans); }
 .tc-badge--brand { background: var(--brand-tint); color: var(--brand-strong); }
 .tc-badge--neutral { background: var(--surface-200); color: var(--ink-muted); }
 
@@ -70,9 +71,9 @@
 .tc-status--confirmed .tc-status__icon { background: var(--basil); color: var(--on-basil); }
 .tc-status--confirmed h4 { color: var(--basil); }
 .tc-status--confirmed p { color: var(--ink); }
-.tc-status--unfilled { background: var(--beet-tint); border-color: transparent; }
-.tc-status--unfilled .tc-status__icon { background: var(--beet); color: var(--on-beet); }
-.tc-status--unfilled h4 { color: var(--beet); }
+.tc-status--unfilled { background: var(--surface-200); border-color: var(--ink); }
+.tc-status--unfilled .tc-status__icon { background: var(--ink); color: var(--surface-100); }
+.tc-status--unfilled .tc-status__title { color: var(--ink); }
 .tc-status--unfilled p { color: var(--ink); }
 .tc-status .tc-btn { margin-top: var(--space-3); }
 
@@ -81,9 +82,11 @@
   background: var(--surface-200); color: var(--ink); font: 650 13px/18px var(--font-sans); }
 .tc-allergen--safe { background: var(--basil-tint); color: var(--basil); }
 .tc-allergen--conflict { background: var(--beet); color: var(--on-beet); }
-.tc-alert { display: flex; gap: var(--space-3); padding: var(--space-4); border-radius: var(--radius-md); background: var(--beet-tint); color: var(--ink); }
-.tc-alert svg { color: var(--beet); margin-top: 2px; }
-.tc-alert strong { color: var(--beet); display: block; font: 700 15px/22px var(--font-sans); }
+.tc-alert { display: flex; gap: var(--space-3); padding: var(--space-4); border-radius: var(--radius-md); background: var(--surface-200); border-left: 4px solid var(--ink); color: var(--ink); }
+.tc-alert--allergy { background: var(--beet-tint); border-left-color: var(--beet); }
+.tc-alert svg { color: var(--ink); margin-top: 2px; }
+.tc-alert strong { color: var(--ink); display: block; font: 700 15px/22px var(--font-sans); }
+.tc-alert--allergy svg, .tc-alert--allergy strong { color: var(--beet); }
 .tc-alert p { margin: 2px 0 0; font: 400 14px/20px var(--font-sans); }
 
 /* Visit progress */
