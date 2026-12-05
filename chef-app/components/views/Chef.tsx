@@ -81,46 +81,104 @@ export function ChefHome() {
   </>;
 }
 
+// Availability works like Rover's and Airbnb's host calendars: a usual week, then a month view where you tap or drag days
+// to mark them off or add hours. Booked visits show on the calendar and keep their time.
 export function Availability() {
-  const {boot, run, refresh} = useApp();
+  const {boot, run, refresh, toast} = useApp();
   const [error, setError] = useState('');
+  const [month, setMonth] = useState(() => boot.today.slice(0, 7));
+  const [selected, setSelected] = useState<string[]>([]);
+  const [drag, setDrag] = useState<null | 'add' | 'remove'>(null);
+  const [usual, setUsual] = useState({days: [1, 2, 3, 4, 5] as number[], start: '09:00', end: '17:00', kind: 'work', weeks: 4});
   if (!boot.chef) return <Empty title="Set up your profile first" action={<LinkButton href="/" kind="primary">Set up</LinkButton>} />;
-  // Blocks with the same hours and type are one pattern ("Mon-Fri 9am-7pm"), with the dates inside.
-  const groups: Record<string, any[]> = {};
-  for (const a of boot.availability) (groups[`${a.kind}|${a.start_min}|${a.end_min}`] ||= []).push(a);
-  const patterns = Object.values(groups).map(list => list.sort((x, y) => x.date.localeCompare(y.date)))
-    .sort((x, y) => x[0].date.localeCompare(y[0].date) || x[0].start_min - y[0].start_min);
-  const days = (list: any[]) => { const set = [...new Set(list.map(a => weekday(a.date)))].sort((x, y) => ((x + 6) % 7) - ((y + 6) % 7));
-    return set.length === 5 && !set.includes(0) && !set.includes(6) ? 'Weekdays' : set.length === 7 ? 'Every day' : set.map(d => DAY_NAMES[d].slice(0, 3)).join(', '); };
-  const addCard = <Card as="form" onSubmit={async (e: any) => {
-        e.preventDefault(); setError(''); const f = formData(e.currentTarget);
-        if (await run(() => api('availability', {method: 'POST', body: {date: f.date, start_min: timeToMin(f.start), end_min: timeToMin(f.end), kind: f.kind, repeat_weeks: Number(f.repeat_weeks)}}), 'Availability added.', setError).catch(() => null)) await refresh();
-      }}><h2 className="section-title">Add time</h2>
-        <div className="grid2">
-          <Field label="Starting"><input type="date" name="date" required min={boot.today} defaultValue={boot.today} /></Field>
-          <Field label="Type"><select name="kind"><option value="work">Work (bookable)</option><option value="standby">Standby (paid on call)</option></select></Field>
-          <Field label="From"><input type="time" name="start" defaultValue="09:00" required /></Field>
-          <Field label="To"><input type="time" name="end" defaultValue="17:00" required /></Field>
-          <Field label="Repeat weekly for"><select name="repeat_weeks">{[1, 2, 4, 8, 12].map(n => <option key={n} value={n}>{plural(n, 'week')}</option>)}</select></Field>
-        </div>
-        <FormError message={error} />
-        <button className="tc-btn tc-btn--primary">Add block</button></Card>;
+  const byDate: Record<string, any[]> = {};
+  for (const a of boot.availability) (byDate[a.date] ||= []).push(a);
+  const visitsByDate: Record<string, any[]> = {};
+  for (const v of boot.visits.filter((v: any) => ['assigned', 'backup'].includes(v.relation) && ACTIVE_STATES.includes(v.status))) (visitsByDate[v.date] ||= []).push(v);
+  const [y, m] = month.split('-').map(Number);
+  const first = `${month}-01`, daysIn = new Date(Date.UTC(y, m, 0)).getUTCDate();
+  const lead = (weekday(first) + 6) % 7; // Monday first
+  const cells = [...Array(lead).fill(null), ...Array.from({length: daysIn}, (_, i) => `${month}-${String(i + 1).padStart(2, '0')}`)];
+  const shift = (n: number) => { const d = new Date(Date.UTC(y, m - 1 + n, 1)); setMonth(d.toISOString().slice(0, 7)); };
+  const canBack = month > boot.today.slice(0, 7);
+  const state = (d: string) => visitsByDate[d]?.some((v: any) => v.relation === 'assigned') ? 'booked' : byDate[d]?.length ? (visitsByDate[d] ? 'partly' : 'free') : 'off';
+  const toggle = (d: string, mode?: 'add' | 'remove') => setSelected(sel => (mode ?? (sel.includes(d) ? 'remove' : 'add')) === 'add' ? (sel.includes(d) ? sel : [...sel, d]) : sel.filter(x => x !== d));
+  const mins = (t: string) => timeToMin(t);
+  const confirmed = boot.chef.availability_confirmed_at;
+  const markOff = async () => {
+    const r = await run(() => api('availability/clear', {method: 'POST', body: {dates: selected}}));
+    toast(r.kept.length ? `Marked off. ${plural(r.kept.length, 'day')} with a booked visit kept its hours: call out of the visit instead.` : `Marked ${plural(selected.length, 'day')} off.`);
+    setSelected([]); await refresh();
+  };
+  const addHours = async () => {
+    let added = 0, skipped = 0, why = '';
+    for (const d of selected) {
+      try { await api('availability', {method: 'POST', body: {date: d, start_min: mins(usual.start), end_min: mins(usual.end), kind: usual.kind, repeat_weeks: 1}}); added++; }
+      catch (e: any) { skipped++; why = why || e?.message || ''; }
+    }
+    toast(`Added ${clock(mins(usual.start))}–${clock(mins(usual.end))} on ${plural(added, 'day')}${skipped ? `; skipped ${plural(skipped, 'day')}${why ? ` (${why.replace(/\.$/, '')})` : ''}` : ''}.`);
+    setSelected([]); await refresh();
+  };
+  const one = selected.length === 1 ? selected[0] : null;
   return <>
-    <div className="page-head"><div><h1 className="t-display">Availability</h1><p>Work blocks are bookable. Standby blocks are paid on-call time: you only get a visit when another chef cancels.</p></div></div>
-    <div className="cols">
-      {addCard}
-      <Card><h2 className="section-title">Your upcoming time</h2>{patterns.length ? <ul className="list list--flush">{patterns.map(list => { const a0 = list[0];
-        return <li key={`${a0.kind}${a0.start_min}${a0.end_min}`}>
-          <div className="spread"><span><strong>{days(list)} · {clock(a0.start_min)}–{clock(a0.end_min)}</strong> <Pill tone={a0.kind === 'standby' ? 'brand' : 'ok'}>{a0.kind === 'standby' ? 'Standby' : 'Work'}</Pill></span></div>
-          <div className="muted" style={{fontSize: 14}}>{plural(list.length, 'block')}, {dateLabel(a0.date)} to {dateLabel(list[list.length - 1].date)}</div>
-          <details className="more" style={{marginTop: 6}}><summary>See or remove dates</summary>
-            <ul className="list list--flush">{list.map(a => <li key={a.id} className="spread"><span>{dateLabel(a.date)}</span>
-              <Button small kind="quiet" aria-label={`Remove ${dateLabel(a.date)} ${clock(a.start_min)} block`} onClick={async () => { await run(() => api('availability/' + a.id, {method: 'DELETE'}), 'Block removed.'); await refresh(); }}>Remove</Button></li>)}</ul></details>
-        </li>; })}</ul>
-        : <Empty title="No time added yet">Add work blocks so households can book you.</Empty>}</Card>
+    <div className="page-head"><div><h1 className="t-display">Availability</h1><p>Set your usual week, then tap or drag days on the calendar to mark them off or add hours. Households can only book you inside work hours.</p></div>
+      <div className="confirm-cal"><Button onClick={async () => { await run(() => api('availability/confirm', {method: 'POST', body: {}}), 'Thanks. Your profile shows your calendar is up to date.'); await refresh(); }}>My calendar is up to date</Button>
+        <span className="muted">{confirmed ? `Last confirmed ${dateLabel(confirmed.slice(0, 10))}` : 'Not confirmed yet'}</span></div></div>
+    <div className="cols cols--calendar">
+      <div className="stack">
+        <Card as="form" onSubmit={async (e: any) => {
+          e.preventDefault(); setError('');
+          const r = await run(() => api('availability/week', {method: 'POST', body: {weekdays: usual.days, start_min: mins(usual.start), end_min: mins(usual.end), kind: usual.kind, weeks: usual.weeks}}), undefined, setError).catch(() => null);
+          if (r) { toast(`Added ${plural(r.added, 'block')}${r.skipped ? `; skipped ${plural(r.skipped, 'day')} that already had overlapping time` : ''}.`); await refresh(); }
+        }}><h2 className="section-title">Your usual week</h2>
+          <div className="tc-slots" role="group" aria-label="Days you usually work">{[1, 2, 3, 4, 5, 6, 0].map(d =>
+            <button key={d} type="button" className="tc-slot" aria-pressed={usual.days.includes(d)} onClick={() => setUsual(u => ({...u, days: u.days.includes(d) ? u.days.filter(x => x !== d) : [...u.days, d]}))}>{DAY_NAMES[d].slice(0, 3)}</button>)}</div>
+          <div className="grid2" style={{marginTop: 12}}>
+            <Field label="From"><input type="time" value={usual.start} onChange={e => setUsual({...usual, start: e.target.value})} required /></Field>
+            <Field label="To"><input type="time" value={usual.end} onChange={e => setUsual({...usual, end: e.target.value})} required /></Field>
+            <Field label="Type"><select value={usual.kind} onChange={e => setUsual({...usual, kind: e.target.value})}><option value="work">Work (bookable)</option><option value="standby">Standby (paid on call)</option></select></Field>
+            <Field label="For the next"><select value={usual.weeks} onChange={e => setUsual({...usual, weeks: Number(e.target.value)})}>{[1, 2, 4, 8, 12].map(n => <option key={n} value={n}>{plural(n, 'week')}</option>)}</select></Field>
+          </div>
+          <FormError message={error} />
+          <button className="tc-btn tc-btn--primary">Add my usual week</button>
+          <p className="muted" style={{fontSize: 13, margin: '8px 0 0'}}>Days that already have overlapping time are skipped. The same hours are used when you add hours to days on the calendar.</p></Card>
+        {one && <Card><h2 className="section-title">{longDateOf(one)}</h2>
+          {(visitsByDate[one] || []).map((v: any) => <p key={v.id} style={{margin: '0 0 8px'}}><Link prefetch={false} href={`/visit/${v.id}`}>{clock(v.start_min)} · {v.household_name}{v.relation === 'backup' ? ' (you’re the backup)' : ''}</Link></p>)}
+          {(byDate[one] || []).length ? <ul className="list list--flush">{byDate[one].map(a => <li key={a.id} className="spread">
+            <span>{clock(a.start_min)}–{clock(a.end_min)} <Pill tone={a.kind === 'standby' ? 'brand' : 'ok'}>{a.kind === 'standby' ? 'Standby' : 'Work'}</Pill></span>
+            <Button small kind="quiet" aria-label={`Remove ${dateLabel(one)} ${clock(a.start_min)} block`} onClick={async () => { await run(() => api('availability/' + a.id, {method: 'DELETE'}), 'Block removed.'); await refresh(); }}>Remove</Button></li>)}</ul>
+            : <p className="muted">No hours this day.</p>}</Card>}
+      </div>
+      <Card className="calendar-card"><div className="cal-head">
+          <Button small kind="quiet" aria-label="Previous month" onClick={() => shift(-1)} disabled={!canBack}>‹</Button>
+          <h2 className="section-title" style={{margin: 0}}>{new Date(Date.UTC(y, m - 1, 1)).toLocaleDateString('en-US', {month: 'long', year: 'numeric', timeZone: 'UTC'})}</h2>
+          <Button small kind="quiet" aria-label="Next month" onClick={() => shift(1)}>›</Button></div>
+        <div className="cal-legend" aria-hidden="true"><span className="cal-key cal-key--free" />Free to book<span className="cal-key cal-key--partly" />Some time booked<span className="cal-key cal-key--booked" />Visit booked<span className="cal-key cal-key--off" />Off</div>
+        <div className="cal-grid" role="group" aria-label="Calendar days. Select days, then choose an action below." onPointerUp={() => setDrag(null)} onPointerLeave={() => setDrag(null)}>
+          {['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map(d => <div key={d} className="cal-dow" aria-hidden="true">{d}</div>)}
+          {cells.map((d, i) => d === null ? <div key={'x' + i} /> : (() => {
+            const past = d < boot.today, st = state(d), sel = selected.includes(d);
+            const hours = (byDate[d] || []).map(a => `${clock(a.start_min)}–${clock(a.end_min)}${a.kind === 'standby' ? ' standby' : ''}`).join(', ');
+            const vs = visitsByDate[d] || [];
+            return <button key={d} type="button" disabled={past} aria-pressed={sel}
+              className={`cal-day cal-day--${past ? 'past' : st}${sel ? ' is-selected' : ''}${d === boot.today ? ' is-today' : ''}`}
+              onPointerDown={e => { if (past) return; e.preventDefault(); const mode = sel ? 'remove' : 'add'; setDrag(mode); toggle(d, mode); }}
+              onPointerEnter={() => { if (drag && !past) toggle(d, drag); }}
+              onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggle(d); } }}>
+              <span className="cal-num">{Number(d.slice(8))}</span>
+              <span className="sr-only">{`${longDateOf(d)}: ${vs.length ? plural(vs.length, 'visit') + ', ' : ''}${hours || 'off'}`}</span>
+              {vs.length > 0 && <span className="cal-dot" aria-hidden="true">{vs.length}</span>}
+            </button>; })())}
+        </div>
+        <div className="cal-actions" aria-live="polite">{selected.length ? <>
+          <span><strong>{plural(selected.length, 'day')}</strong> selected</span>
+          <div className="row"><Button small onClick={addHours}>Add {clock(mins(usual.start))}–{clock(mins(usual.end))}</Button><Button small onClick={markOff}>Mark off</Button><Button small kind="quiet" onClick={() => setSelected([])}>Clear</Button></div></>
+          : <span className="muted">Tap a day to see its hours, or drag across days to change several at once.</span>}</div>
+      </Card>
     </div>
   </>;
 }
+const longDateOf = (d: string) => new Date(d + 'T12:00:00Z').toLocaleDateString('en-US', {weekday: 'long', month: 'long', day: 'numeric', timeZone: 'UTC'});
 
 export function ChefProfile() {
   const {boot, run, refresh} = useApp();

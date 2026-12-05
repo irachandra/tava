@@ -56,6 +56,9 @@ export const CUISINES = ['californian', 'italian', 'mexican', 'indian', 'japanes
 
 export const FEE_RATE = 0.15;            // platform fee on labor (hypothesis)
 export const RELIABILITY_FEE = 2000;     // per visit, funds paid standby (hypothesis)
+// Pilot perk, one switch: weekly and every-other-week plans include the backup chef guarantee at no charge.
+// Trials still show it as a $20 add-on. Set to false to charge it on plans again; nothing else needs changing.
+export const PLAN_BACKUP_INCLUDED = true;
 export const MAX_PEOPLE = 20;
 export const MENU_LOCK_HOURS = 24;       // menu must be approved this long before a visit, else playbook favorites
 
@@ -153,7 +156,7 @@ export function visitMinutes(tier, groceryMode) {
   return Math.round((t.hours + g.shoppingHours) * 60);
 }
 // Quote for one visit. Server recomputes this on every booking; the client only previews it.
-export function quote({tier, groceryMode, people, hourlyRate, reliability}) {
+export function quote({tier, groceryMode, people, hourlyRate, reliability, plan = false}) {
   const t = TIERS[tier] || fail('Choose a service tier.');
   if (!GROCERY_MODES[groceryMode]) fail('Choose how groceries are handled.');
   const headcount = intIn(people, 1, MAX_PEOPLE, 'People');
@@ -161,17 +164,18 @@ export function quote({tier, groceryMode, people, hourlyRate, reliability}) {
   const minutes = visitMinutes(tier, groceryMode);
   const labor = Math.round(rate * minutes / 60);
   const fee = Math.round(labor * FEE_RATE);
-  const reliabilityFee = reliability ? RELIABILITY_FEE : 0;
+  const backupIncluded = !!(plan && PLAN_BACKUP_INCLUDED);
+  const reliabilityFee = reliability && !backupIncluded ? RELIABILITY_FEE : 0;
   const groceryDeposit = groceryMode === 'chef_shops' ? t.groceryPerPerson * headcount : 0;
-  return {tier, groceryMode, people: headcount, hourlyRate: rate, minutes, labor, fee, reliabilityFee,
+  return {tier, groceryMode, people: headcount, hourlyRate: rate, minutes, labor, fee, reliabilityFee, backupIncluded,
     service: labor + fee + reliabilityFee, groceryDeposit, total: labor + fee + reliabilityFee + groceryDeposit};
 }
 
 // What a household sees as the price of one visit. ONE definition used on every screen:
 // chef time + platform fee + estimated groceries (+ the optional backup guarantee when chosen).
 // Groceries are an estimate billed at cost from receipts, so the total is "estimated".
-export function visitPrice(q, {backup = false} = {}) {
-  const backupFee = backup ? (q.reliabilityFee || RELIABILITY_FEE) : 0;
+export function visitPrice(q, {backup = false, plan = false} = {}) {
+  const backupFee = backup && !(plan && PLAN_BACKUP_INCLUDED) ? (q.reliabilityFee || RELIABILITY_FEE) : 0;
   const total = q.labor + q.fee + q.groceryDeposit + backupFee;
   const meals = (TIERS[q.tier]?.mealsPerPerson || 0) * q.people;
   return {chef: q.labor, fee: q.fee, groceries: q.groceryDeposit, backup: backupFee, total, meals, perMeal: meals ? Math.round(total / meals) : null};

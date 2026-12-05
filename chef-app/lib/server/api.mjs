@@ -168,6 +168,9 @@ export async function handleApi(req, opts) {
         case 'POST /chef/photo': return S.setChefPhoto(db, user, body, t);
         case 'GET /availability': return S.myAvailability(db, user, t);
         case 'POST /availability': return S.addAvailability(db, user, body, t);
+        case 'POST /availability/week': return S.setUsualWeek(db, user, body, t);
+        case 'POST /availability/clear': return S.clearDays(db, user, body, t);
+        case 'POST /availability/confirm': return S.confirmCalendar(db, user, t);
         case 'DELETE /availability/:id': return S.removeAvailability(db, user, b, t);
         case 'POST /posts': return S.createPost(db, user, body, t);
         case 'GET /ops': return S.opsBoard(db, user, t);

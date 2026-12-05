@@ -172,3 +172,6 @@ INSERT INTO schema_version(version, applied_at) VALUES (1, to_char(now() AT TIME
 
 -- Allergies outside the listed set: free text shown to the chef, who must confirm before sending a menu.
 ALTER TABLE households ADD COLUMN IF NOT EXISTS other_allergies text NOT NULL DEFAULT '';
+
+-- When the chef last said their calendar is accurate (shown on their profile, like Rover's confirmed availability).
+ALTER TABLE chefs ADD COLUMN IF NOT EXISTS availability_confirmed_at text;

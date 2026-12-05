@@ -1,7 +1,7 @@
 'use client';
 import Link from '../AppLink';
 import {ChevronLeft, Phone, Star, TriangleAlert} from 'lucide-react';
-import {BRAND, TIERS, CHECKLIST, DAY_NAMES, money, clock, allergenConflicts, weekday as weekdayOf} from '../../lib/domain.mjs';
+import {BRAND, TIERS, CHECKLIST, DAY_NAMES, PLAN_BACKUP_INCLUDED, RELIABILITY_FEE, money, clock, allergenConflicts, weekday as weekdayOf} from '../../lib/domain.mjs';
 import {api, dateLabel, dollarsToCents, firstName, formData, hood, longDate, timeOf, useApp, useLoad} from '../lib';
 import {Allergen, AllergenAlert, Avatar, Button, Card, CoverStatus, Empty, Field, Loading, Pill, StatusPill, VisitSteps} from '../ui';
 
@@ -38,7 +38,7 @@ export function Visit({id}: {id: string}) {
       Receipts came to {money(v.grocery_actual)}, which is {money(v.grocery_overage_pending)} over your {money(v.grocery_cap)} limit.</CoverStatus>);
     // After a trial the next step is the weekly plan, so it comes first, pre-set to the trial's day and time.
     if (v.status === 'completed' && v.chef && v.trial && !boot.plans?.some((p: any) => p.chef_id === v.chef_id && p.status === 'active')) actions.push(<Card key="again" className="card--keep"><h2 className="section-title">Keep {firstName(v.chef.name)} every week?</h2>
-      <p className="muted">Same day and time as your trial: {DAY_NAMES[weekdayOf(v.date)]}s at {clock(v.start_min)}. You can change it before you confirm. Add the backup chef guarantee and a second chef is briefed too.</p>
+      <p className="muted">Same day and time as your trial: {DAY_NAMES[weekdayOf(v.date)]}s at {clock(v.start_min)}. You can change it before you confirm. {PLAN_BACKUP_INCLUDED ? `Weekly plans include the backup chef guarantee (a ${money(RELIABILITY_FEE)} value each visit), so a second chef is briefed too.` : 'Add the backup chef guarantee and a second chef is briefed too.'}</p>
       <Link prefetch={false} className="tc-btn tc-btn--primary" href={`/match?chef=${v.chef.id}&tier=${v.tier}&day=${weekdayOf(v.date)}&at=${v.start_min}`}>Start a weekly plan with {firstName(v.chef.name)}</Link></Card>);
     if (v.status === 'completed' && !v.rating && v.chef) actions.push(<RateCard key="r" v={v} onDone={done} />);
     if (v.rating) actions.push(<Card key="rated" className="card--sunk"><p style={{margin: 0}}>You rated this visit {v.rating} out of 5.{v.review ? ` "${v.review}"` : ''}</p></Card>);
@@ -89,6 +89,7 @@ export function Visit({id}: {id: string}) {
     : <table className="lines"><tbody>
       <tr><td>Chef</td><td>{money(v.labor)}</td></tr><tr><td>Platform fee</td><td>{money(v.fee)}</td></tr>
       {v.reliability_fee > 0 && <tr><td>Backup chef guarantee</td><td>{money(v.reliability_fee)}</td></tr>}
+      {PLAN_BACKUP_INCLUDED && v.plan_id && !v.reliability_fee && v.status !== 'cancelled' && <tr><td>Backup chef guarantee</td><td><span className="ok-text">Included</span></td></tr>}
       {shops ? <tr><td>{settled ? 'Groceries (from receipts)' : v.receipts.length ? 'Groceries (receipts so far)' : 'Groceries (estimate, billed at cost)'}</td><td>{money(settled || !v.receipts.length ? groceries : v.grocery_actual)}</td></tr>
         : <tr><td>Groceries</td><td>You provide them</td></tr>}
       {v.status !== 'cancelled' && <tr className="total"><td>{settled ? 'Final total' : 'Total booked'}</td><td>{money(total)}</td></tr>}

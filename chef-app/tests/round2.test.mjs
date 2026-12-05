@@ -84,3 +84,59 @@ test('the duplicate "high protein" goal is no longer offered, but profiles that 
   const saved = await S.saveHousehold(db, park, {...h, goals: ['high protein'], version: h.version}, NOW);
   assert.deepEqual(saved.goals, ['high protein']);
 });
+
+// ---------- Calendar and plan perk (Dec 5) ----------
+import {addDays, localToday, nextWeekday, weekday, PLAN_BACKUP_INCLUDED, RELIABILITY_FEE} from '../lib/domain.mjs';
+
+test('usual week adds blocks on the chosen weekdays and skips days that already overlap', async () => {
+  const maya = await chefUser('Maya Okafor');
+  const c = await db.get('SELECT id FROM chefs WHERE user_id=?', maya.id);
+  await db.run('UPDATE availability SET active=0 WHERE chef_id=?', c.id);
+  const from = addDays(localToday(NOW), 1);
+  await S.addAvailability(db, maya, {date: nextWeekday(from, 2), start_min: 600, end_min: 900, kind: 'work'}, NOW); // one Tuesday already set
+  const r = await S.setUsualWeek(db, maya, {weekdays: [2, 4], start_min: 540, end_min: 1020, kind: 'work', weeks: 2, from}, NOW);
+  assert.equal(r.added + r.skipped, 4, 'two Tuesdays and two Thursdays in two weeks');
+  assert.equal(r.skipped, 1);
+  assert.ok(r.availability.every(a => [2, 4].includes(weekday(a.date))));
+  await assert.rejects(S.setUsualWeek(db, maya, {weekdays: [], start_min: 540, end_min: 1020}, NOW), e => e instanceof AppError && e.status === 400);
+});
+
+test('marking days off clears their hours but keeps days with a booked visit', async () => {
+  const hana = await chefUser('Hana Kim');
+  const c = await db.get('SELECT id FROM chefs WHERE user_id=?', hana.id);
+  const booked = (await S.myVisits(db, hana, NOW)).find(v => v.relation === 'assigned' && ['scheduled', 'menu_proposed', 'menu_approved'].includes(v.status)).date;
+  const free = (await db.get("SELECT date FROM availability a WHERE chef_id=? AND active=1 AND NOT EXISTS (SELECT 1 FROM visits v WHERE v.chef_id=a.chef_id AND v.date=a.date) ORDER BY date LIMIT 1", c.id)).date;
+  const r = await S.clearDays(db, hana, {dates: [booked, free]}, NOW);
+  assert.deepEqual(r.kept, [booked]);
+  assert.equal((await db.get('SELECT COUNT(*) n FROM availability WHERE chef_id=? AND date=? AND active=1', c.id, free)).n, 0);
+  assert.ok((await db.get('SELECT COUNT(*) n FROM availability WHERE chef_id=? AND date=? AND active=1', c.id, booked)).n > 0);
+});
+
+test('confirming the calendar is shown on the public profile', async () => {
+  const maya = await chefUser('Maya Okafor');
+  await S.confirmCalendar(db, maya, NOW);
+  const c = await db.get('SELECT id FROM chefs WHERE user_id=?', maya.id);
+  assert.equal((await S.publicChef(db, c.id)).availability_confirmed_at, new Date(NOW).toISOString());
+});
+
+test('weekly plans include the backup chef guarantee; trials still charge it', async () => {
+  assert.equal(PLAN_BACKUP_INCLUDED, true);
+  const wei = await user('chen@example.com');
+  await db.run("UPDATE plans SET status='ended' WHERE household_id=(SELECT id FROM households WHERE user_id=?)", wei.id);
+  await db.run("UPDATE visits SET status='cancelled' WHERE household_id=(SELECT id FROM households WHERE user_id=?) AND status IN ('scheduled','menu_proposed','menu_approved')", wei.id);
+  const hanaId = (await db.get("SELECT id FROM chefs WHERE name='Hana Kim'")).id;
+  // Give Hana four free Wednesdays at 9am-5pm so the plan can be booked.
+  const first = nextWeekday(addDays(localToday(NOW), 3), 3);
+  for (let w = 0; w < 4; w++) {
+    const d = addDays(first, 7 * w);
+    await db.run("UPDATE availability SET active=0 WHERE chef_id=? AND date=?", hanaId, d);
+    await db.run("INSERT INTO availability(id,chef_id,date,start_min,end_min,kind) VALUES(?,?,?,540,1020,'work')", 'perk' + w, hanaId, d);
+  }
+  await S.startPlan(db, wei, {chef_id: hanaId, tier: 'meal_prep', grocery_mode: 'chef_shops', first_date: first, start_min: 600, reliability: false, request_key: 'perk1'}, NOW);
+  const p = await db.get("SELECT * FROM plans WHERE household_id=(SELECT id FROM households WHERE user_id=?) ORDER BY created_at DESC LIMIT 1", wei.id);
+  assert.equal(p.reliability, 1, 'the guarantee is on even if the form said no');
+  const fees = await db.all('SELECT reliability_fee FROM visits WHERE plan_id=?', p.id);
+  assert.ok(fees.length >= 1 && fees.every(f => f.reliability_fee === 0), 'no backup charge on plan visits');
+  const q = await S.quoteFor(db, wei, {chef_id: hanaId, tier: 'meal_prep', grocery_mode: 'chef_shops', reliability: true});
+  assert.equal(q.reliabilityFee, RELIABILITY_FEE, 'a trial quote still shows the $20 add-on');
+});

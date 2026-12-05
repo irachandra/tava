@@ -2,7 +2,7 @@
 import {randomUUID, randomBytes, createHash} from 'node:crypto';
 import {j} from './db.mjs';
 import {
-  BRAND, TIERS, GROCERY_MODES, NEIGHBORHOODS, PILOT_NEIGHBORHOODS, DIETS, ALLERGENS, CUISINES, GOALS, GOALS_OFFERED, CHECKLIST, ACTIVE_STATES,
+  BRAND, TIERS, GROCERY_MODES, NEIGHBORHOODS, PILOT_NEIGHBORHOODS, DIETS, ALLERGENS, CUISINES, GOALS, GOALS_OFFERED, CHECKLIST, PLAN_BACKUP_INCLUDED, ACTIVE_STATES,
   MENU_LOCK_HOURS, AppError, fail, clean, listOf, intIn, isoDate, minuteOfDay, quote, visitMinutes, cancellationCharge,
   allergenConflicts, dietGaps, eligibility, scoreChef, hoursUntil, localToday, addDays, weekday, nextWeekday, clock,
   DAY_NAMES, money, groceryTrueUp, groceryCap, billableGroceries, localToUtc, bayesRating, callOutRate, slotStart,
@@ -213,7 +213,7 @@ export async function recomputeStats(db) {
 export async function publicChef(db, chefId) {
   const c = await db.get('SELECT * FROM chefs WHERE id=?', String(chefId));
   if (!c || c.status !== 'active') fail('Chef not found.', 404);
-  return {id: c.id, name: c.name, bio: c.bio, photo: c.photo, home_neighborhood: c.home_neighborhood, neighborhoods: c.neighborhoods,
+  return {id: c.id, name: c.name, bio: c.bio, photo: c.photo, home_neighborhood: c.home_neighborhood, neighborhoods: c.neighborhoods, availability_confirmed_at: c.availability_confirmed_at || null,
     tiers: c.tiers, diets: c.diets, allergy_safe: c.allergy_safe, hourly_rate: c.hourly_rate, food_handler: !!c.food_handler, checks: {background: c.background_check === 'clear', tasting: !!c.tasting_passed, food_handler: !!c.food_handler},
     dishes: await dishesOf(db, c.id), stats: await chefStats(db, c.id),
     reviews: (await latestReviews(db, [c.id], 6)).get(c.id) || [],
@@ -417,6 +417,54 @@ export async function addAvailability(db, user, input, now = Date.now()) {
     }
     return await myAvailability(db, user, now);
   });
+}
+// "Your usual week": the same hours on chosen weekdays for the next N weeks. Days that already overlap are skipped, not errors.
+export async function setUsualWeek(db, user, input, now = Date.now()) {
+  requireRole(user, 'chef');
+  const c = await chefFor(db, user) || fail('Create your profile first.', 404);
+  const days = Array.isArray(input.weekdays) ? [...new Set(input.weekdays.map(Number))].filter(d => d >= 0 && d <= 6) : [];
+  if (!days.length) fail('Pick at least one day of the week.');
+  const start = minuteOfDay(input.start_min, 'Start'), end = intIn(input.end_min, 1, 1440, 'End');
+  if (end <= start) fail('End time must be after the start time.');
+  if (end - start < 120) fail('Blocks must be at least 2 hours.');
+  const weeks = intIn(input.weeks || 4, 1, 12, 'Weeks');
+  const kind = input.kind === 'standby' ? 'standby' : 'work';
+  const today = localToday(now);
+  const from = input.from ? isoDate(input.from) : today;
+  if (from < today) fail('Choose today or a future date.');
+  return await db.tx(async () => {
+    let added = 0, skipped = 0;
+    for (let i = 0; i < weeks * 7; i++) {
+      const d = addDays(from, i);
+      if (!days.includes(weekday(d))) continue;
+      if (await db.get('SELECT 1 FROM availability WHERE chef_id=? AND date=? AND active=1 AND start_min<? AND end_min>?', c.id, d, end, start)) { skipped++; continue; }
+      await db.run('INSERT INTO availability(id,chef_id,date,start_min,end_min,kind) VALUES(?,?,?,?,?,?)', id(), c.id, d, start, end, kind);
+      added++;
+    }
+    return {added, skipped, availability: await myAvailability(db, user, now)};
+  });
+}
+// Mark whole days off. A day with a booked visit keeps its time: the chef calls out of the visit instead, so a backup is found.
+export async function clearDays(db, user, input, now = Date.now()) {
+  requireRole(user, 'chef');
+  const c = await chefFor(db, user) || fail('Create your profile first.', 404);
+  const dates = Array.isArray(input.dates) ? [...new Set(input.dates.map(d => isoDate(d)))] : [];
+  if (!dates.length || dates.length > 120) fail('Pick 1 to 120 days.');
+  return await db.tx(async () => {
+    let cleared = 0; const kept = [];
+    for (const d of dates) {
+      if (await db.get(`SELECT 1 FROM visits WHERE chef_id=? AND date=? AND status IN ${ACTIVE_SQL}`, c.id, d)) { kept.push(d); continue; }
+      const r = await db.run('UPDATE availability SET active=0 WHERE chef_id=? AND date=? AND active=1', c.id, d);
+      cleared += r.changes || 0;
+    }
+    return {cleared, kept, availability: await myAvailability(db, user, now)};
+  });
+}
+export async function confirmCalendar(db, user, now = Date.now()) {
+  requireRole(user, 'chef');
+  const c = await chefFor(db, user) || fail('Create your profile first.', 404);
+  await db.run('UPDATE chefs SET availability_confirmed_at=? WHERE id=?', stampOf(now), c.id);
+  return {availability_confirmed_at: stampOf(now)};
 }
 export async function removeAvailability(db, user, blockId, now = Date.now()) {
   requireRole(user, 'chef');
@@ -622,9 +670,9 @@ async function insertVisit(db, v, now) {
     v.id, v.plan_id, v.household_id, v.chef_id, v.original_chef_id ?? v.chef_id, v.backup_chef_id, v.tier, v.grocery_mode, v.people, v.trial ? 1 : 0, v.date, v.start_min, v.minutes, slotStart(v.date, v.start_min),
     v.hourly_rate, v.labor, v.fee, v.reliability_fee, v.grocery_deposit, groceryCap(v.grocery_deposit), v.request_key, t, t);
 }
-function priced(h, chef, tier, groceryMode, reliability, hourlyRate = chef.hourly_rate, people = h.people) {
+function priced(h, chef, tier, groceryMode, reliability, hourlyRate = chef.hourly_rate, people = h.people, plan = false) {
   if (!chef.tiers.includes(tier)) fail(`${chef.name} does not offer ${TIERS[tier].name.toLowerCase()}.`);
-  return quote({tier, groceryMode, people, hourlyRate, reliability});
+  return quote({tier, groceryMode, people, hourlyRate, reliability, plan});
 }
 const activeChef = async (db, chefId) => {
   const c = await db.get("SELECT * FROM chefs WHERE id=? AND status='active'", String(chefId || ''));
@@ -700,8 +748,9 @@ export async function startPlan(db, user, input, now = Date.now()) {
   const first = isoDate(input.first_date, 'First visit');
   const start = minuteOfDay(input.start_min);
   assertBookable(first, start, now);
-  const reliability = input.reliability !== false;
-  const q = priced(h, chef, tier, groceryMode, reliability);
+  // With the pilot perk on, every plan gets the backup chef guarantee, included.
+  const reliability = PLAN_BACKUP_INCLUDED || input.reliability !== false;
+  const q = priced(h, chef, tier, groceryMode, reliability, chef.hourly_rate, h.people, true);
   if (await db.get("SELECT 1 FROM plans WHERE household_id=? AND status IN ('active','paused')", h.id)) fail('You already have a plan. Pause or end it before starting another.', 409);
   const dates = planDates(first, cadence, PLAN_HORIZON);
   let named = null;
@@ -812,7 +861,7 @@ async function extendPlan(db, p, now) {
   const step = stepDays(p.cadence), rate = p.hourly_rate || chef.hourly_rate;
   let created = 0, next = p.next_date, guard = 0, ranked = null;
   while (guard++ < 26 && (await db.get(`SELECT COUNT(*) n FROM visits WHERE plan_id=? AND date>=? AND status IN ${ACTIVE_SQL}`, p.id, localToday(now))).n < PLAN_HORIZON) {
-    const q = quote({tier: p.tier, groceryMode: p.grocery_mode, people: p.people, hourlyRate: rate, reliability: !!p.reliability});
+    const q = quote({tier: p.tier, groceryMode: p.grocery_mode, people: p.people, hourlyRate: rate, reliability: !!p.reliability, plan: true});
     if (hoursUntil(next, p.start_min, now) < MIN_LEAD_HOURS || await householdClash(db, h.id, next, p.start_min, q.minutes)) { next = addDays(next, step); continue; }
     let backup = null;
     if (p.reliability) {
@@ -1147,7 +1196,8 @@ async function ladderCandidates(db, v) {
   const need = needOf(h, {tier: v.tier, grocery_mode: v.grocery_mode});
   const skip = await triedChefs(db, v);
   for (const o of await db.all("SELECT chef_id FROM cover_offers WHERE visit_id=? AND status='offered'", v.id)) skip.add(o.chef_id);
-  const reliable = v.reliability_fee > 0, out = [], seen = new Set();
+  // Has the backup chef guarantee: paid for (trials), or part of a plan that has it (plans may include it at no charge).
+  const reliable = v.reliability_fee > 0 || (!!v.plan_id && !!(await db.get('SELECT reliability FROM plans WHERE id=?', v.plan_id))?.reliability), out = [], seen = new Set();
   const add = (chef, rung) => { if (!seen.has(chef.id)) { seen.add(chef.id); out.push({chef, rung}); } };
   const free = await freeMap(db, v.date, v.start_min, v.minutes, v.id);
   if (reliable && v.backup_chef_id && !skip.has(v.backup_chef_id) && free.has(v.backup_chef_id)) {
