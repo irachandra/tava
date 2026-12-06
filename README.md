@@ -2,7 +2,7 @@
 
 A private, operator-first pilot for businesses coordinating existing household clients and helpers across cleaning, in-home meal preparation, laundry and household resets. Tidy is a working name.
 
-This repository also contains **Tava** (personal chefs; working name) in [`chef-app/`](chef-app/README.md): recurring personal chefs with a pre-briefed backup, for San Francisco. It is a separate app (Next.js on Cloudflare Workers, Postgres via Hyperdrive) with its own `package.json`; see [`chef-app/DEPLOY.md`](chef-app/DEPLOY.md) to run it locally or deploy it on free tiers.
+This repository also contains **Tava** (personal chefs; working name) in [`chef-app/`](chef-app/README.md): recurring personal chefs with a pre-briefed backup, for San Francisco. It is a separate app (Next.js on Cloudflare Workers, Postgres via Hyperdrive) with its own `package.json`; see [`chef-app/DEPLOY.md`](chef-app/DEPLOY.md) to run it locally or deploy it on free tiers. Tava's product, design system and backlog are in [`chef-app/docs/`](chef-app/docs/BACKLOG.md).
 
 [PRODUCT.md](PRODUCT.md) describes the buyer, pivot, workflows and business hypotheses. [OPERATIONS.md](OPERATIONS.md) covers delivery, support and recovery.
 

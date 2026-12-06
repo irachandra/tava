@@ -8,6 +8,8 @@ Same chef every week, and a backup when they can't. A San Francisco pilot (Noe V
 
 When a chef calls out, the visit goes down the backup ladder automatically: the named backup first, then standby chefs, then any free eligible chef, with offers that expire and move on. Nobody is shown as confirmed until a chef accepts, and the household pays nothing unless a chef is confirmed.
 
+**Docs:** [docs/BACKLOG.md](docs/BACKLOG.md) (next steps, start here) · [docs/PRODUCT.md](docs/PRODUCT.md) · [docs/DESIGN_SYSTEM.md](docs/DESIGN_SYSTEM.md)
+
 ## Stack
 
 | Layer | Choice | Why |
