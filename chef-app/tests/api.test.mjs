@@ -97,13 +97,16 @@ test('outside demo mode there is no account picker; sign-in is by one-time email
   assert.ok([401, 404].includes(forged.status));
   assert.equal(forged.headers.get('set-cookie'), null);
   const unknown = await (await post('/api/auth/link', {email: 'nobody@example.com'})).json();
-  const known = await (await post('/api/auth/link', {email: 'chen@example.com'})).json();
+  const chef = (await db.get('SELECT id FROM chefs LIMIT 1')).id;
+  const known = await (await post('/api/auth/link', {email: 'chen@example.com', booking_draft: {chef}})).json();
   assert.deepEqual(unknown, known, 'same response whether or not the email exists');
   assert.equal(mail.length, 1);
   const token = mail[0].text.match(/\/login\/([\w-]+)/)[1];
-  const v = await post('/api/auth/verify', {token});
-  assert.equal(v.status, 200);
-  assert.equal((await v.json()).user.email, 'chen@example.com');
+  const attempts = await Promise.all([post('/api/auth/verify', {token}), post('/api/auth/verify', {token})]);
+  assert.deepEqual(attempts.map(r => r.status).sort(), [200, 401]);
+  const result = await attempts.find(r => r.ok).json();
+  assert.equal(result.user.email, 'chen@example.com');
+  assert.equal(result.booking_draft.chef, chef);
   assert.equal((await post('/api/auth/verify', {token})).status, 401, 'links work once');
 });
 
@@ -114,8 +117,15 @@ test('notification emails: one digest per person, each notification emailed once
   assert.ok(n1 > 0);
   assert.equal(new Set(sent.map(s => s.to)).size, sent.length, 'one email per person');
   assert.equal(await S.emailDigests(db, async () => { throw new Error('should not resend'); }, NOW), 0);
+  await db.run(`INSERT INTO notifications(id,user_id,title,body,created_at)
+    SELECT 'test-email-retry',id,'Retry','A test notification',? FROM users WHERE email='chen@example.com'`, new Date(NOW).toISOString());
   const failing = await S.emailDigests(db, async () => { throw new Error('down'); }, NOW);
   assert.equal(failing, 0);
+  assert.equal((await db.get("SELECT emailed_at FROM notifications WHERE id='test-email-retry'")).emailed_at, null);
+  const retryAt = NOW + 11 * 60000;
+  const deliveries = await Promise.all([S.emailDigests(db, async () => {}, retryAt), S.emailDigests(db, async () => {}, retryAt)]);
+  assert.equal(deliveries.reduce((a, b) => a + b), 1);
+
 });
 
 test('guests can browse active chefs by neighborhood and service, without private fields', async () => {

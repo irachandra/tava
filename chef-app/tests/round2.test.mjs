@@ -86,7 +86,7 @@ test('the duplicate "high protein" goal is no longer offered, but profiles that 
 });
 
 // ---------- Calendar and plan perk (Dec 5) ----------
-import {addDays, localToday, nextWeekday, weekday, PLAN_BACKUP_INCLUDED, RELIABILITY_FEE} from '../lib/domain.mjs';
+import {addDays, localToday, nextWeekday, weekday, PLAN_BACKUP_INCLUDED} from '../lib/domain.mjs';
 
 test('usual week adds blocks on the chosen weekdays and skips days that already overlap', async () => {
   const maya = await chefUser('Maya Okafor');
@@ -119,7 +119,7 @@ test('confirming the calendar is shown on the public profile', async () => {
   assert.equal((await S.publicChef(db, c.id)).availability_confirmed_at, new Date(NOW).toISOString());
 });
 
-test('weekly plans include the backup chef guarantee; trials still charge it', async () => {
+test('the pilot uses best-effort replacement without a separate charge', async () => {
   assert.equal(PLAN_BACKUP_INCLUDED, true);
   const wei = await user('chen@example.com');
   await db.run("UPDATE plans SET status='ended' WHERE household_id=(SELECT id FROM households WHERE user_id=?)", wei.id);
@@ -138,5 +138,8 @@ test('weekly plans include the backup chef guarantee; trials still charge it', a
   const fees = await db.all('SELECT reliability_fee FROM visits WHERE plan_id=?', p.id);
   assert.ok(fees.length >= 1 && fees.every(f => f.reliability_fee === 0), 'no backup charge on plan visits');
   const q = await S.quoteFor(db, wei, {chef_id: hanaId, tier: 'meal_prep', grocery_mode: 'chef_shops', reliability: true});
-  assert.equal(q.reliabilityFee, RELIABILITY_FEE, 'a trial quote still shows the $20 add-on');
+  assert.equal(q.reliabilityFee, 0, 'trial quotes omit the paid add-on');
+  const preview = await S.planPreview(db, wei, {chef_id: hanaId, tier: 'meal_prep', grocery_mode: 'chef_shops', first_date: first, start_min: 600, cadence: 'weekly'}, NOW);
+  assert.equal(preview.length, 4);
+  assert.ok(preview.every(d => d.householdConflict), 'the preview surfaces the overlapping booked plan');
 });

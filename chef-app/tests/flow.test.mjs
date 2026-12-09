@@ -133,15 +133,17 @@ test('completion requires a grocery receipt when the chef shops', async () => {
   assert.equal((await db.get('SELECT COUNT(*) n FROM posts WHERE visit_id=? AND verified=1', v.id)).n, v.menu.length);
 });
 
-test('a chef cannot start shopping days early, and only inside 24h can they cook without an approved menu', async () => {
+test('an allergy-sensitive visit requires household approval, including recorded approval received offline', async () => {
   const maya = await chefUser('Maya Okafor');
   const v = (await parkVisits())[0];
   await rejects(async () => await S.advanceVisit(db, maya, v.id, {}, NOW), 409, /Propose a menu/);
   const jollof = (await db.get("SELECT id FROM dishes WHERE name='Jollof rice with roasted vegetables'")).id;
   await S.proposeMenu(db, maya, v.id, {dish_ids: [jollof]}, NOW);
   await rejects(async () => await S.advanceVisit(db, maya, v.id, {}, NOW), 409, /approved first/);
-  const dayBefore = localToUtc(v.date, v.start_min) - 12 * 3600e3; // no reply 12h out: the proposed, checked menu may go ahead
-  assert.equal((await S.advanceVisit(db, maya, v.id, {}, dayBefore)).status, 'shopping');
+  const dayBefore = localToUtc(v.date, v.start_min) - 12 * 3600e3;
+  await rejects(async () => await S.advanceVisit(db, maya, v.id, {}, dayBefore), 422, /household approved/);
+  assert.equal((await S.advanceVisit(db, maya, v.id, {household_approved_offline: true}, dayBefore)).status, 'shopping');
+  assert.ok(await db.get("SELECT 1 FROM events WHERE visit_id=? AND kind='menu_approval_recorded'", v.id));
 });
 
 test('access control: other households and unrelated chefs cannot open a visit; backups see a briefing without access notes', async () => {
