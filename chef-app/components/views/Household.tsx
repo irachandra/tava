@@ -3,7 +3,7 @@ import Link from '../AppLink';
 import {useRouter, useSearchParams} from 'next/navigation';
 import {useEffect, useState} from 'react';
 import {Check, UtensilsCrossed} from 'lucide-react';
-import {TIERS, GROCERY_MODES, DAY_NAMES, ACTIVE_STATES, NEIGHBORHOODS, PLAN_BACKUP_INCLUDED, RELIABILITY_FEE, money, clock, weekday} from '../../lib/domain.mjs';
+import {TIERS, GROCERY_MODES, DAY_NAMES, ACTIVE_STATES, NEIGHBORHOODS, PLAN_BACKUP_INCLUDED, money, clock, weekday} from '../../lib/domain.mjs';
 import {api, dateLabel, dollarsToCents, firstName, formData, hood, plural, uid, useApp, useLoad, peekSearch, takeReturn, track} from '../lib';
 import {Allergen, Avatar, Button, Card, Checks, CoverStatus, Empty, Field, FitScore, FormError, LinkButton, PeopleStepper, Pill, PriceBox, PriceLine, ReviewQuote, Stars, TrustBadges, VisitRow} from '../ui';
 
@@ -193,6 +193,23 @@ export function Match() {
   </>;
 }
 
+function PlanDates({input}: {input: Record<string, string>}) {
+  const [cadence, setCadence] = useState('weekly');
+  const query = new URLSearchParams({...input, cadence}).toString();
+  const [preview, error] = useLoad(async () => ({query, dates: await api('plans/preview?' + query)}), [query]);
+  const dates = preview?.query === query ? preview.dates : null;
+  const ready = dates?.every((d: any) => d.available && !d.householdConflict);
+  return <>
+    <Field label="How often"><select name="cadence" value={cadence} onChange={e => setCadence(e.target.value)}><option value="weekly">Every week</option><option value="biweekly">Every other week</option></select></Field>
+    <fieldset>
+      <legend>Your first four visits</legend>
+      <div aria-live="polite">{error ? <FormError message={error} /> : !dates ? <p>Checking availability…</p> :
+        <ul>{dates.map((d: any) => <li key={d.date}>{dateLabel(d.date)} · {d.householdConflict ? 'You already have a visit' : d.available ? 'Available' : 'Chef unavailable'}</li>)}</ul>}</div>
+      <input type="hidden" name="dates_available" value={ready ? cadence : ''} />
+    </fieldset>
+  </>;
+}
+
 // onGuest: a visitor without an account. Booking buttons hand off to sign-up instead of opening a sheet.
 export function ChefMatch({r, best, chosen = false, m, onGuest, preferAt = null}: {r: any, best: boolean, chosen?: boolean, m: any, onGuest?: (r: any) => void, preferAt?: number | null}) {
   const {boot, run, openModal, closeModal, go} = useApp();
@@ -209,7 +226,7 @@ export function ChefMatch({r, best, chosen = false, m, onGuest, preferAt = null}
       <p>{(TIERS as any)[m.tier].name} with <strong>{r.chef.name}</strong> on <strong>{dateLabel(picked.date)} at {clock(picked.start_min)}</strong>.</p>
       <p className="muted">One visit to see if it's a fit. Afterwards you can start a weekly plan with {first}.</p>
       {addressFields}
-      <PriceBox q={q} backupDefault={false} />
+      <PriceBox q={q} />
       <p className="muted" style={{fontSize: 14}}>Free cancellation up to 48 hours before. Pilot: no card is charged in the app yet.</p></>,
       submit: async f => {
         const v = await run(() => api('trials', {method: 'POST', body: {chef_id: r.chef.id, tier: m.tier, grocery_mode: m.grocery_mode, date: picked.date, start_min: picked.start_min, reliability: !!f.reliability, address: f.address, access_notes: f.access_notes, request_key: key}}));
@@ -223,14 +240,17 @@ export function ChefMatch({r, best, chosen = false, m, onGuest, preferAt = null}
     const others = m.results.filter((x: any) => x.chef.id !== r.chef.id);
     openModal({title: 'Start a weekly plan', submitLabel: 'Start plan', body: <>
       <p><strong>{r.chef.name}</strong> · {(TIERS as any)[m.tier].name} · {DAY_NAMES[weekday(picked.date)]}s at {clock(picked.start_min)}, starting {dateLabel(picked.date)}.</p>
-      <Field label="How often"><select name="cadence"><option value="weekly">Every week</option><option value="biweekly">Every other week</option></select></Field>
-      <Field label="Backup chef" hint={`Used with the backup chef guarantee below. Briefed on your playbook; steps in if ${first} can't make it.`}><select name="backup_chef_id"><option value="">Choose the best available for me</option>
+      <PlanDates input={{chef_id: r.chef.id, tier: m.tier, grocery_mode: m.grocery_mode, first_date: picked.date, start_min: String(picked.start_min)}} />
+      <Field label="Backup chef" hint={`We’ll ask this chef first if ${first} can’t make it and they’re available.`}><select name="backup_chef_id"><option value="">Choose the best available for me</option>
         {others.map((o: any) => <option key={o.chef.id} value={o.chef.id}>{o.chef.name}</option>)}</select></Field>
       {addressFields}
-      <PriceBox q={q} backupDefault={true} perVisitNote="per visit" plan />
+      <PriceBox q={q} perVisitNote="per visit" plan />
       <p className="muted" style={{fontSize: 14}}>We book your next 4 visits now and keep 4 ahead. Pause or end anytime; visits within 48 hours stay on so your chef is paid. Pilot: no card is charged in the app yet.</p></>,
       submit: async f => {
-        await run(() => api('plans', {method: 'POST', body: {chef_id: r.chef.id, tier: m.tier, grocery_mode: m.grocery_mode, first_date: picked.date, start_min: picked.start_min, cadence: f.cadence, backup_chef_id: f.backup_chef_id || null, reliability: !!f.reliability, address: f.address, access_notes: f.access_notes, request_key: key}}));
+        await run(() => {
+          if (f.dates_available !== f.cadence) throw new Error('Choose a time available for all four visits.');
+          return api('plans', {method: 'POST', body: {chef_id: r.chef.id, tier: m.tier, grocery_mode: m.grocery_mode, first_date: picked.date, start_min: picked.start_min, cadence: f.cadence, backup_chef_id: f.backup_chef_id || null, reliability: !!f.reliability, address: f.address, access_notes: f.access_notes, request_key: key}});
+        });
         closeModal(); await go('/', `Plan started with ${first}. Your next 4 visits are booked.`);
       }});
   };
@@ -253,8 +273,8 @@ export function ChefMatch({r, best, chosen = false, m, onGuest, preferAt = null}
         <div className="tc-slots" role="group" aria-label={`Openings with ${first}`}>{r.openings.map((o: any, j: number) =>
           <button key={o.date + o.start_min} type="button" className="tc-slot" aria-pressed={j === slot} onClick={() => setSlot(j)}>{dateLabel(o.date)}<small>{clock(o.start_min)}</small></button>)}</div>
         <PriceLine q={q} />
-        <div className="match__actions"><Button kind="primary" onClick={startPlan}>Start weekly plan</Button><Button onClick={bookTrial}>Book one trial</Button></div>
-        {PLAN_BACKUP_INCLUDED && <p className="plan-perk-note"><Check className="tc-icon-sm" aria-hidden="true" />Weekly plans include the backup chef guarantee, a {money(RELIABILITY_FEE)} value each visit.</p>}
+        <div className="match__actions"><Button kind="primary" onClick={bookTrial}>Book one trial</Button>{!onGuest && <Button onClick={startPlan}>Start weekly plan</Button>}</div>
+        {PLAN_BACKUP_INCLUDED && <p className="plan-perk-note"><Check className="tc-icon-sm" aria-hidden="true" />We’ll look for a replacement if your chef calls out.</p>}
       </> : <p className="muted" style={{margin: 0}}>No openings at those times. Try more days or another time of day.</p>}
       <details className="more"><summary>Menu, price breakdown and more about {first}</summary>
         <p style={{margin: '0 0 12px'}}>{r.chef.bio}</p>
@@ -265,7 +285,7 @@ export function ChefMatch({r, best, chosen = false, m, onGuest, preferAt = null}
           <tr><td>Platform fee</td><td>{money(q.fee)}</td></tr>
           {q.groceryDeposit > 0 && <tr><td>Groceries <span className="muted">(estimate, billed at cost from receipts)</span></td><td>{money(q.groceryDeposit)}</td></tr>}
           <tr className="total"><td>Estimated total per visit</td><td>{money(q.labor + q.fee + q.groceryDeposit)}</td></tr>
-          <tr><td>Backup chef guarantee</td><td>{PLAN_BACKUP_INCLUDED ? `Included with weekly plans, +${money(RELIABILITY_FEE)} on a trial` : `+${money(RELIABILITY_FEE)} (optional)`}</td></tr></tbody></table>
+          <tr><td>Replacement search</td><td>Included · subject to availability</td></tr></tbody></table>
         <Link prefetch={false} href={`/chef/${r.chef.id}`} style={{display: 'inline-block', marginTop: 8, fontWeight: 650}}>Full profile and dishes</Link>
       </details>
     </div>

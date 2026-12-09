@@ -40,20 +40,18 @@ export function OpsHome() {
       <Button onClick={async () => { const r = await run(() => api('ops/scheduler', {method: 'POST', body: {}})); toast(`Scheduler created ${plural(r.created, 'visit')}.`); reload(); }}>Run scheduler now</Button></div>
     <div className="metrics">
       <div className="metric"><strong>{m.active_plans}</strong><span>Active plans</span></div>
-      <div className="metric"><strong>{pct(m.backup_fill_rate)}</strong><span>Backup fill rate ({m.covered}/{m.coverage_events})</span></div>
-      <div className="metric"><strong>{pct(m.week8_retention)}</strong><span>Week-8 retention ({m.week8_retained}/{m.week8_cohort})</span></div>
+      <div className="metric"><strong>{pct(m.backup_fill_rate)}</strong><span>Coverage cases filled ({m.covered}/{m.coverage_events})</span></div>
+      <div className="metric"><strong>{pct(m.trial_conversion)}</strong><span>First trial → plan within 14 days ({m.trials_converted}/{m.trial_cohort})</span></div>
       <div className="metric"><strong>{m.open_offers}</strong><span>Cover requests out · {m.fallbacks} unfilled</span></div>
       <div className="metric"><strong>{m.call_outs}</strong><span>Chef call-outs</span></div>
       <div className="metric"><strong>{m.completed_visits}</strong><span>Completed visits</span></div>
       <div className="metric"><strong>{money(m.platform_revenue)}</strong><span>Net fees of {money(m.gross_booking_value)} · {money(m.absorbed)} absorbed</span></div>
       <div className="metric"><strong>{m.avg_rating ? m.avg_rating.toFixed(1) : '—'}</strong><span>Average rating</span></div>
     </div>
-    {o.funnel && <Card style={{marginTop: 16}}><h2 className="section-title">Pilot funnel, last {o.funnel.days} days</h2>
-      <p className="muted" style={{marginTop: -4}}>The first four steps count browsers that sent page events. The rest count real records, which include people who skipped earlier steps (for example, signing up straight from the sign-in page). So a step can be higher than the one before it; those show “—”. Small numbers swing a lot, so read the counts first.</p>
-      <div className="table-wrap"><table className="data funnel"><thead><tr><th>Step</th><th>Count</th><th>From the step before</th></tr></thead><tbody>
-        {o.funnel.steps.map((st: any, i: number) => { const prev = i ? o.funnel.steps[i - 1].n : null;
-          return <tr key={st.label}><td>{st.label}</td><td>{st.n}</td><td>{prev && st.n <= prev ? `${Math.round(100 * st.n / prev)}%` : '—'}</td></tr>; })}
-      </tbody></table></div></Card>}
+    {o.funnel && <Card style={{marginTop: 16}}><h2 className="section-title">Pilot activity, last {o.funnel.days} days</h2>
+      <p className="muted" style={{marginTop: -4}}>The first four steps count browsers that sent page events. The rest count real records, which include people who skipped earlier steps (for example, signing up straight from the sign-in page). Each row is an independent activity count.</p>
+      <div className="table-wrap"><table className="data funnel"><thead><tr><th>Step</th><th>Count</th></tr></thead><tbody>
+        {o.funnel.steps.map((st: any) => <tr key={st.label}><td>{st.label}</td><td>{st.n}</td></tr>)}</tbody></table></div></Card>}
     <div className="cols cols--even" style={{marginTop: 16}}>
       <Card><h2 className="section-title">Visits without a chef</h2>{o.uncovered.length ? <ul className="list list--flush">{o.uncovered.map((v: any) => <li key={v.id} className="spread">
         <div><strong>{v.household_name}</strong> · {dateLabel(v.date)} {clock(v.start_min)}

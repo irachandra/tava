@@ -3,7 +3,7 @@ import Link from '../AppLink';
 import {useEffect, useRef, useState} from 'react';
 import {useRouter, useSearchParams} from 'next/navigation';
 import {ArrowRight, BadgeCheck, CalendarCheck, ChefHat, Leaf, MapPin, Repeat2, Search, UserRoundCheck, Wallet} from 'lucide-react';
-import {api, formData, hood, plural, useApp, useLoad, rememberSearch, peekSearch, searchPeople, DEFAULT_PEOPLE, takeReturn, rememberReturn, track, rememberQuiz, peekQuiz, clearQuiz} from '../lib';
+import {api, formData, hood, plural, useApp, useLoad, rememberSearch, peekSearch, searchPeople, DEFAULT_PEOPLE, takeReturn, rememberReturn, track, rememberQuiz, peekQuiz, clearQuiz, peekReturn} from '../lib';
 import {Avatar, Button, Checks, CoverStatus, Empty, Field, FormError, Loading, PriceLine, PeopleStepper, ReviewQuote, Stars, TrustBadges} from '../ui';
 import {ChefMatch} from './Household';
 import {BRAND, NEIGHBORHOODS, PILOT_NEIGHBORHOODS, TIERS, money, quote} from '../../lib/domain.mjs';
@@ -66,8 +66,8 @@ export function Landing() {
     <section className="hero">
       <div className="hero__copy">
         <p className="eyebrow">Personal chefs · San Francisco pilot</p>
-        <h1 className="hero__title">Same chef <span className="hl">every week</span>. A backup when they can't.</h1>
-        <p className="hero__lede">A personal chef cooks fresh meals in your kitchen every week, built around your goals, diet and allergies. If they can't make it, a second chef who already knows your kitchen steps in.</p>
+        <h1 className="hero__title">Same chef <span className="hl">every week</span>. Help finding a backup.</h1>
+        <p className="hero__lede">A personal chef cooks fresh meals in your kitchen every week, built around your goals, diet and allergies. If they can’t make it, we’ll look for an eligible replacement.</p>
         <ChefSearch initial={{people: homePeople}} onSearch={(n, s, p) => router.push(browseUrl(n, s, p))} />
         <p className="hero__quiz">Have allergies or goals? <Link prefetch={false} href="/start">Find your best match in about a minute</Link>, no account needed.</p>
       </div>
@@ -80,7 +80,7 @@ export function Landing() {
     <ul className="trust-strip">
       <li><BadgeCheck className="tc-icon" aria-hidden="true" /><span><strong>Checks you can see</strong>Each chef's profile lists exactly which checks they've passed.</span></li>
       <li><Leaf className="tc-icon" aria-hidden="true" /><span><strong>Allergy-safe menus</strong>A dish with your allergen can't be put on your menu.</span></li>
-      <li><UserRoundCheck className="tc-icon" aria-hidden="true" /><span><strong>A backup at the same price</strong>A second chef is briefed on your kitchen in advance.</span></li>
+      <li><UserRoundCheck className="tc-icon" aria-hidden="true" /><span><strong>Replacement search included</strong>If a replacement is available, your price stays the same.</span></li>
       <li><Wallet className="tc-icon" aria-hidden="true" /><span><strong>Prices up front</strong>Chef, fee and estimated groceries before you book. Groceries billed at cost.</span></li>
     </ul>
 
@@ -89,13 +89,13 @@ export function Landing() {
       <ol className="steps">
         <li><span className="steps__n">1</span><strong>Get matched</strong><p>Tell us your goals, diet and allergies. We show the chefs who fit, with prices.</p></li>
         <li><span className="steps__n">2</span><strong>Book one trial visit</strong><p>Approve the menu first. Your chef cooks in your kitchen and cleans up. Groceries: they shop, or you do.</p></li>
-        <li><span className="steps__n">3</span><strong>Same chef every week</strong><p>Keep the chef you like on a weekly plan, with a backup chef named. Pause whenever you need to.</p></li>
+        <li><span className="steps__n">3</span><strong>Same chef every week</strong><p>Keep the chef you like on a weekly plan. Pause whenever you need to.</p></li>
       </ol>
     </section>
 
     <section className="promise-band">
       <div><h2>Your chef can't make it? You still eat.</h2>
-        <p>Plans with the backup chef guarantee have a second chef who has read your kitchen notes and allergies. If your chef calls out, the backup is offered the visit first, at the same price, and you see who's coming.</p></div>
+        <p>If your chef calls out, we’ll look for an eligible replacement at the same price. We’ll tell you when someone accepts. Coverage depends on who’s available.</p></div>
       <Link prefetch={false} href="/chefs" className="tc-btn promise-band__cta">Browse chefs<ArrowRight className="tc-icon" aria-hidden="true" /></Link>
     </section>
 
@@ -159,6 +159,9 @@ export const lastBrowseUrl = () => { try { return sessionStorage.getItem(BROWSE_
 // After signing in: a new household who took the quiz gets their answers saved as their profile (no second form);
 // a new household without quiz answers goes to the short profile form; everyone else goes where they were headed.
 export async function finishSignIn(b: any, refresh: () => Promise<any>): Promise<string> {
+  const draft = b?.booking_draft;
+  if (draft?.quiz) rememberQuiz(draft.quiz);
+  if (draft?.chef) rememberReturn(`/match?chef=${draft.chef}`);
   if (b?.user?.role === 'household' && !b.household) {
     const q = peekQuiz();
     if (!q) return '/';
@@ -182,13 +185,14 @@ export function SignIn({chef = false}: {chef?: boolean}) {
   const [error, setError] = useState('');
   const [exists, setExists] = useState(false);
   const quiz = peekQuiz();
+  const draft = {quiz, chef: new URLSearchParams(peekReturn().split('?')[1]).get('chef')};
   useEffect(() => { if (boot.demo) api('accounts').then(setAccounts).catch(() => {}); }, [boot.demo]);
   useEffect(() => { if (mode === 'new') track('signup_view', {source: quiz ? 'quiz' : 'direct'}); }, [mode]); // eslint-disable-line react-hooks/exhaustive-deps
   const switchMode = (m: 'in' | 'new') => { setMode(m); setSent(''); setError(''); setExists(false); };
   const signInAs = async (id: string) => { await run(() => api('session', {method: 'POST', body: {user_id: id}})); const b = await refresh(); router.push(await finishSignIn(b, refresh)); };
   const requestLink = async (address: string) => {
     setError('');
-    const r = await run(() => api('auth/link', {method: 'POST', body: {email: address}}), undefined, setError).catch(() => null);
+    const r = await run(() => api('auth/link', {method: 'POST', body: {email: address, booking_draft: draft}}), undefined, setError).catch(() => null);
     if (!r) return;
     if (r.link) router.push(new URL(r.link).pathname); else setSent(address);
   };
@@ -201,7 +205,7 @@ export function SignIn({chef = false}: {chef?: boolean}) {
       </div>
       {sent ? <div style={{marginTop: 16}} className="stack">
           <h1 className="t-title">Check your email</h1>
-          <p className="t-body">If <strong>{sent}</strong> has an account, a sign-in link is on its way. It works once and expires soon. Open it on this device to pick up where you left off.</p>
+          <p className="t-body">If <strong>{sent}</strong> has an account, a sign-in link is on its way. It works once and expires soon. Open it to pick up where you left off.</p>
           <div className="row"><Button onClick={() => requestLink(sent)}>Resend link</Button><Button kind="quiet" onClick={() => { setSent(''); setEmail(''); }}>Use a different email</Button></div>
           <FormError message={error} />
         </div>
@@ -215,7 +219,7 @@ export function SignIn({chef = false}: {chef?: boolean}) {
         : <form style={{marginTop: 20}} onSubmit={async e => {
           e.preventDefault(); setError(''); setExists(false);
           const f = formData(e.currentTarget);
-          const r = await run(() => api('accounts', {method: 'POST', body: f}), undefined, m => { setError(m); setExists(/already have an account/i.test(m)); }).catch(() => null);
+          const r = await run(() => api('accounts', {method: 'POST', body: {...f, booking_draft: draft}}), undefined, m => { setError(m); setExists(/already have an account/i.test(m)); }).catch(() => null);
           if (!r) return;
           track('signup_complete', {kind: f.role, source: quiz ? 'quiz' : 'direct'});
           if (r.check_email) { setSent(f.email); return; }
@@ -251,7 +255,7 @@ export function LoginLink({token}: {token: string}) {
   useEffect(() => {
     if (done.current) return; done.current = true;   // the link works once: never verify it twice
     run(() => api('auth/verify', {method: 'POST', body: {token}}), 'Signed in.')
-      .then(async () => { const b = await refresh(); router.replace(await finishSignIn(b, refresh)); })
+      .then(async verified => { const b = await refresh(); router.replace(await finishSignIn({...b, booking_draft: verified.booking_draft}, refresh)); })
       .catch(e => setFailed(e.message));
   }, [token, run, refresh, router]);
   if (failed) return <div className="card" style={{maxWidth: 480, margin: '0 auto'}}><h1 className="t-title">This link didn't work</h1>
