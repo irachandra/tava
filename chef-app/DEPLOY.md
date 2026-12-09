@@ -17,7 +17,7 @@ When you outgrow these, the first upgrade is Workers Paid ($5/month): it lifts t
 ## 1. Database (Supabase)
 
 1. Create a project at supabase.com (Free). Pick the region closest to your users (for SF, `us-west`).
-2. In **SQL Editor**, paste all of [`lib/server/schema.sql`](lib/server/schema.sql) and run it. It enables `btree_gist` (used to make double-booking impossible), creates every table, and turns on row-level security with no policies, so Supabase's public Data API can read nothing. The app connects as the table owner and is unaffected.
+2. From `chef-app/`, use `npm ci`, set `DATABASE_URL` in your shell to the target database connection string, and run `npm run db:migrate`. The runner records applied versions and applies each pending migration in a transaction. It enables `btree_gist` for booking constraints and row-level security on app tables. Use staging first.
 3. Do **not** run the seed in production: it creates fictional demo people.
 4. Copy the **Direct connection** string from **Connect** (`postgresql://postgres:[PASSWORD]@db.[REF].supabase.co:5432/postgres`). Cloudflare recommends the direct string for Hyperdrive, which does its own pooling. If Hyperdrive can't reach it (the direct host is IPv6), use the **Session pooler** string instead (port 5432 on `*.pooler.supabase.com`).
 
@@ -35,7 +35,7 @@ npx wrangler hyperdrive create tava-db --connection-string="postgresql://postgre
 Put the printed id in `wrangler.jsonc` in place of `REPLACE_WITH_HYPERDRIVE_ID`, then:
 
 ```sh
-npx wrangler secret put RESEND_API_KEY      # from step 4; skip for now if you don't have it
+npx wrangler secret put RESEND_API_KEY      # required for real sign-in and email
 npm run deploy                              # builds and deploys; prints https://tava.<you>.workers.dev
 ```
 
@@ -59,7 +59,7 @@ Then sign in on the site with that email. Chefs sign up themselves and you activ
 3. To let anyone sign in, buy a domain (Cloudflare Registrar sells at cost, typically about $10/year for `.com`), add it in Resend → Domains, add the DNS records it shows, and set `EMAIL_FROM` to an address on it (for example `Tava <hello@yourdomain.com>`).
 4. Optional: attach the same domain to the Worker (Workers → your worker → Settings → Domains & Routes), then set `APP_URL` to it.
 
-Without `RESEND_API_KEY`, emails are written to the Worker log instead of sent (`npx wrangler tail`).
+Production sign-in requires a Resend key and a verified sender. Missing configuration returns an email-unavailable error. Local demo sign-in works without email.
 
 ## 5. Check it
 
@@ -72,7 +72,7 @@ Sign in as ops. Once your domain is verified, have a friend sign up as a househo
 
 ## Day-to-day
 
-- **Schema changes:** edit `schema.sql` (it is idempotent: `IF NOT EXISTS` everywhere) and re-run it in the SQL Editor. For anything destructive, write a one-off migration and run it there first.
+- **Schema changes:** keep `schema.sql` as version 0001 and add new numbered SQL files to the migration runner. Run `npm run db:migrate` against staging, then production before releasing the corresponding Worker. For an app rollback, roll back the Worker first. Use a separately rehearsed database restore for data loss, with explicit review of writes since the recovery point.
 - **Backups:** Supabase Free has none. Before the pilot carries real bookings, schedule `pg_dump` from your machine (weekly is fine for a pilot) or move to Supabase Pro.
 - **Logs:** Workers Logs is on (`observability` in `wrangler.jsonc`). Server errors are logged as JSON with a `requestId` that users also see in error messages.
 

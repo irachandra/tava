@@ -8,6 +8,7 @@
   },
   "scripts": {
     "db": "node scripts/local-db.mjs",
+    "db:migrate": "node scripts/migrate.mjs",
     "dev": "vinext dev --port 5174",
     "build": "vinext build",
     "preview": "wrangler dev --config dist/server/wrangler.json --local --port 8788",
