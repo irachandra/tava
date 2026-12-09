@@ -51,7 +51,7 @@ function createDb(backend, cacheKey) {
       try { return await backend.transaction(conn => store.run(conn, fn)); }
       catch (e) { throw mapError(e); }
     },
-    exec: text => backend.exec(text),
+    exec: text => backend.exec(store.getStore() || backend.root, text),
     close: () => backend.close(),
   };
 }
@@ -71,7 +71,7 @@ export async function openPostgres(url, {max = 5, cacheKey = url} = {}) {
     root: sql,
     query: async (conn, text, args) => { const r = await conn.unsafe(text, args); return {rows: [...r], count: r.count}; },
     transaction: fn => sql.begin(t => fn(t)),
-    exec: text => sql.unsafe(text),
+    exec: (conn, text) => conn.unsafe(text).simple(),
     close: () => sql.end({timeout: 5}),
   }, cacheKey);
 }
@@ -86,7 +86,7 @@ export async function openPglite({schema = true, loadDataDir, dataDir} = {}) {
     root: pg,
     query: async (conn, text, args) => { const r = await conn.query(text, args); return {rows: r.rows, count: r.affectedRows ?? 0}; },
     transaction: fn => pg.transaction(t => fn(t)),
-    exec: text => pg.exec(text),
+    exec: (conn, text) => conn.exec(text),
     close: () => pg.close(),
   }, 'pglite-' + (++counter));
   db.pglite = pg;
@@ -98,6 +98,22 @@ export async function schemaSql() {
   const {readFile} = await import('node:fs/promises');
   return readFile(new URL('./schema.sql', import.meta.url), 'utf8');
 }
-export async function migrate(db) { await db.exec(await schemaSql()); }
+export async function migrate(db) {
+  const {readFile} = await import('node:fs/promises');
+  const migrations = [
+    ['0001', await schemaSql()],
+    ['0002', await readFile(new URL('./migrations/0002_booking_and_delivery.sql', import.meta.url), 'utf8')],
+  ];
+  await db.tx(async () => {
+    await db.run('SELECT pg_advisory_xact_lock(74462001)');
+    await db.run('CREATE TABLE IF NOT EXISTS tava_migrations (version text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())');
+    await db.run('ALTER TABLE tava_migrations ENABLE ROW LEVEL SECURITY');
+    for (const [version, sql] of migrations) {
+      if (await db.get('SELECT version FROM tava_migrations WHERE version=?', version)) continue;
+      await db.exec(sql);
+      await db.run('INSERT INTO tava_migrations(version) VALUES(?)', version);
+    }
+  });
+}
 
 export const j = value => JSON.stringify(value ?? []);

@@ -1,13 +1,14 @@
 'use client';
 // Design-system components (classes from app/styles/components.css) plus small layout helpers.
 import Link from './AppLink';
-import {BadgeCheck, Check, Hourglass, Leaf, Repeat2, ShieldCheck, Star, TriangleAlert, UserRoundCheck, UtensilsCrossed} from 'lucide-react';
-import {fitScore, fitBand, money, clock, TIERS} from '../lib/domain.mjs';
-import {initials, dateLabel, hood} from './lib';
+import {useEffect, useState} from 'react';
+import {BadgeCheck, ChefHat, Check, Hourglass, Leaf, Repeat2, ShieldCheck, Star, TriangleAlert, UserRoundCheck, UtensilsCrossed} from 'lucide-react';
+import {fitScore, fitBand, money, clock, TIERS, FIT_LABEL, visitPrice} from '../lib/domain.mjs';
+import {initials, dateLabel, hood, uploadPhoto} from './lib';
 
 export const Icon = {ShieldCheck, BadgeCheck, Leaf, Repeat2, UserRoundCheck, Hourglass, TriangleAlert, Check, UtensilsCrossed, Star};
 
-type BtnProps = React.ButtonHTMLAttributes<HTMLButtonElement> & {kind?: 'primary' | 'secondary' | 'quiet' | 'danger', small?: boolean};
+type BtnProps = React.ButtonHTMLAttributes<HTMLButtonElement> & {kind?: 'primary' | 'secondary' | 'quiet' | 'danger' | 'allergy', small?: boolean};
 export const Button = ({kind = 'secondary', small, className = '', ...p}: BtnProps) =>
   <button type="button" className={`tc-btn tc-btn--${kind}${small ? ' tc-btn--sm' : ''} ${className}`} {...p} />;
 export const LinkButton = ({href, kind = 'secondary', small, children}: {href: string, kind?: string, small?: boolean, children: React.ReactNode}) =>
@@ -21,25 +22,89 @@ const STATUS: Record<string, [string, string]> = {
 export const Pill = ({tone = 'neutral', children}: {tone?: string, children: React.ReactNode}) => <span className={`pill pill--${tone}`}>{children}</span>;
 export const StatusPill = ({status}: {status: string}) => <Pill tone={STATUS[status]?.[1]}>{STATUS[status]?.[0] || status}</Pill>;
 
-export const Avatar = ({name, size = 52, ring = true}: {name: string, size?: number, ring?: boolean}) =>
-  <span className="tc-avatar" aria-hidden="true" style={{width: size, height: size, fontSize: size / 2.9, marginTop: 0, boxShadow: ring ? undefined : 'none'}}>{initials(name)}</span>;
+// A chef's photo when they've added one, otherwise their initials. Decorative: the name is always written next to it.
+export const Avatar = ({name, size = 52, ring = true, photo}: {name: string, size?: number, ring?: boolean, photo?: string}) =>
+  <span className="tc-avatar" aria-hidden="true" style={{width: size, height: size, fontSize: size / 2.9, marginTop: 0, boxShadow: ring ? undefined : 'none', overflow: 'hidden'}}>
+    {photo ? <img src={photo} alt="" width={size} height={size} loading="lazy" style={{width: '100%', height: '100%', objectFit: 'cover'}} /> : initials(name)}</span>;
 
-export function FitScore({score, label = 'Fit'}: {score: number, label?: string}) {
-  const fit = fitScore(score);
-  return <span className={`tc-fit tc-fit--${fitBand(fit)}`} title="How well this chef fits your household: allergies, diet, cuisines, track record and timing.">
-    <span className="tc-fit__bubble">{fit.toFixed(1)}</span><span className="tc-fit__label">{label}</span></span>;
+// Pick a photo, resize it in the browser, upload it, then hand back its URL. Shows progress and errors in place.
+export function PhotoPicker({label, current, onUploaded, shape = 'square', name}: {label: string, current?: string, onUploaded: (url: string) => Promise<any>, shape?: 'square' | 'round', name?: string}) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  return <div className={'photo-picker photo-picker--' + shape}>
+    <div className="photo-picker__preview">{current ? <img src={current} alt="" /> : <span className="muted">No photo yet</span>}</div>
+    <div>
+      <label className="tc-btn tc-btn--secondary tc-btn--sm photo-picker__btn">
+        <input type="file" accept="image/jpeg,image/png,image/webp,image/heic" className="sr-only" aria-label={name ? `${current ? 'Change' : 'Add'} photo of ${name}` : undefined} disabled={busy} onChange={async e => {
+          const file = e.target.files?.[0]; e.target.value = '';
+          if (!file) return;
+          setBusy(true); setError('');
+          try { await onUploaded(await uploadPhoto(file)); } catch (err: any) { setError(err.message || 'Upload failed.'); } finally { setBusy(false); }
+        }} />{busy ? 'Uploading…' : current ? `Change ${label}` : `Add ${label}`}</label>
+      {error && <p className="danger-text" role="alert" style={{margin: '6px 0 0', fontSize: 14}}>{error}</p>}
+    </div>
+  </div>;
+}
+
+// One review, attributed by neighborhood and month only (households chose to show it).
+export function ReviewQuote({r, compact = false}: {r: any, compact?: boolean}) {
+  if (!r) return null;
+  const month = new Date(r.month + '-15T12:00:00').toLocaleDateString('en-US', {month: 'short', year: 'numeric'});
+  return <figure className={'review-quote' + (compact ? ' review-quote--compact' : '')}>
+    <blockquote>“{compact && r.text.length > 110 ? r.text.slice(0, 107).trimEnd() + '…' : r.text}”</blockquote>
+    <figcaption><Star className="tc-icon-sm" aria-hidden="true" fill="currentColor" /> {r.rating}/5 · Verified client{r.neighborhood ? `, ${r.neighborhood}` : ''} · {month}</figcaption>
+  </figure>;
+}
+
+// Fit as words, not a 0-10 number: a "4.3" reads as a bad chef. The reasons list under it says why.
+export function FitScore({score}: {score: number}) {
+  const band = fitBand(fitScore(score)) as 'high' | 'mid' | 'low';
+  return <span className={`fit-word fit-word--${band}`}>{FIT_LABEL[band]}</span>;
 }
 
 export const Badge = ({icon: I = ShieldCheck, tone, children}: {icon?: any, tone?: 'brand' | 'neutral', children: React.ReactNode}) =>
   <span className={`tc-badge${tone ? ' tc-badge--' + tone : ''}`}><I className="tc-icon-sm" aria-hidden="true" />{children}</span>;
 
+// One badge set for every screen. Green = checked by Tava, each by name (never a blanket "vetted").
+// Allergies are the chef's own statement until Tava verifies them, so they get a neutral badge that says so.
 export function TrustBadges({chef, stats}: {chef: any, stats?: any}) {
+  const c = chef.checks || {};
   return <div className="tc-badges">
-    <Badge icon={ShieldCheck}>Vetted</Badge>
-    {chef.food_handler !== 0 && <Badge icon={BadgeCheck}>Food handler card</Badge>}
-    {chef.allergy_safe?.length > 0 && <Badge icon={Leaf}>Allergy trained</Badge>}
+    {c.tasting && <Badge icon={ChefHat}>Tasting passed</Badge>}
+    {c.food_handler && <Badge icon={BadgeCheck}>Food handler card</Badge>}
+    {c.background && <Badge icon={ShieldCheck}>Background checked</Badge>}
+    {chef.allergy_safe?.length > 0 && <Badge icon={Leaf} tone="neutral">Handles {chef.allergy_safe.length} {chef.allergy_safe.length === 1 ? 'allergy' : 'allergies'} (chef-reported)</Badge>}
     {stats?.repeat_households > 0 && <Badge icon={Repeat2} tone="brand">{stats.repeat_households} rebook</Badge>}
   </div>;
+}
+
+// The price line on cards. Same definition as the booking sheets (visitPrice): chef + fee + estimated groceries.
+export function PriceLine({q, note}: {q: any, note?: string}) {
+  const p = visitPrice(q);
+  return <div className="price-line"><span><strong>{money(p.total)}</strong> per visit{note ? ` ${note}` : ''}</span>
+    <span className="muted">{p.perMeal ? `about ${money(p.perMeal)} a meal · ` : ''}groceries included (estimate)</span></div>;
+}
+
+// Grocery and labor estimates use the same price breakdown as the booking service.
+export function PriceBox({q, perVisitNote, plan = false}: {q: any, perVisitNote?: string, plan?: boolean}) {
+  const p = visitPrice(q, {plan});
+  const t = (TIERS as any)[q.tier];
+  return <div className="price-box">
+    <p className="muted">If your chef calls out, we'll look for an eligible replacement at the same price. A replacement depends on availability.</p>
+    <table className="lines"><tbody>
+      <tr><td>Chef ({(q.minutes / 60).toFixed(q.minutes % 60 ? 1 : 0)} hours{q.groceryDeposit ? ', incl. shopping' : ''})</td><td>{money(p.chef)}</td></tr>
+      <tr><td>Platform fee</td><td>{money(p.fee)}</td></tr>
+      {p.groceries > 0 && <tr><td>Groceries <span className="muted">(estimate, billed at cost from receipts)</span></td><td>{money(p.groceries)}</td></tr>}
+      <tr className="total"><td>Estimated total{perVisitNote ? ` ${perVisitNote}` : ''}</td><td aria-live="polite">{money(p.total)}</td></tr>
+    </tbody></table>
+    {p.perMeal ? <p className="muted price-box__meal">About {p.meals} meals for {q.people} {q.people === 1 ? 'person' : 'people'}: roughly <strong>{money(p.perMeal)} a meal</strong>, groceries included.</p>
+      : !t?.mealsPerPerson ? <p className="muted price-box__meal">You cook the meals yourself with this service.</p> : null}
+  </div>;
+}
+
+export function FormError({message}: {message: string}) {
+  if (!message) return null;
+  return <div className="tc-alert form-error" role="alert"><TriangleAlert className="tc-icon" aria-hidden="true" /><div><strong>Please check this</strong><p>{message}</p></div></div>;
 }
 
 export function Stars({rating, n}: {rating: number | null, n?: number}) {
@@ -52,7 +117,7 @@ export const Allergen = ({name, state}: {name: string, state?: 'safe' | 'conflic
     {state === 'conflict' ? <TriangleAlert className="tc-icon-sm" aria-hidden="true" /> : state === 'safe' ? <Check className="tc-icon-sm" aria-hidden="true" /> : null}{name}</span>;
 
 export function AllergenAlert({title, children}: {title: string, children?: React.ReactNode}) {
-  return <div className="tc-alert" role="alert"><TriangleAlert className="tc-icon" aria-hidden="true" /><div><strong>{title}</strong>{children && <p>{children}</p>}</div></div>;
+  return <div className="tc-alert tc-alert--allergy" role="alert"><TriangleAlert className="tc-icon" aria-hidden="true" /><div><strong>{title}</strong>{children && <p>{children}</p>}</div></div>;
 }
 
 // Where a cover request stands. "Confirmed" only after a chef accepts.
@@ -60,7 +125,7 @@ export function CoverStatus({tone, title, children, action}: {tone: 'waiting' | 
   const I = tone === 'waiting' ? Hourglass : tone === 'confirmed' ? UserRoundCheck : TriangleAlert;
   return <div className={`tc-status tc-status--${tone}`} role="status">
     <span className="tc-status__icon"><I className="tc-icon" aria-hidden="true" /></span>
-    <div><h4>{title}</h4>{children && <p>{children}</p>}{action}</div></div>;
+    <div><h2 className="tc-status__title">{title}</h2>{children && <p>{children}</p>}{action}</div></div>;
 }
 
 const STEPS = [['scheduled', 'Booked'], ['menu_approved', 'Menu'], ['shopping', 'Shopping'], ['cooking', 'Cooking'], ['completed', 'Done']];
@@ -75,24 +140,41 @@ export function VisitSteps({status}: {status: string}) {
   })}</ol>;
 }
 
-export const Empty = ({title, children, action}: {title: string, children?: React.ReactNode, action?: React.ReactNode}) =>
-  <div className="empty"><UtensilsCrossed className="tc-icon" aria-hidden="true" /><strong>{title}</strong>{children && <p>{children}</p>}{action}</div>;
+// page: the whole page is this message, so its title is the page's h1.
+export const Empty = ({title, children, action, page = false}: {title: string, children?: React.ReactNode, action?: React.ReactNode, page?: boolean}) =>
+  <div className="empty"><UtensilsCrossed className="tc-icon" aria-hidden="true" />{page ? <h1 className="empty__title">{title}</h1> : <strong>{title}</strong>}{children && <p>{children}</p>}{action}</div>;
 
 export const Card = ({children, className = '', as: As = 'section', ...p}: any) => <As className={`card ${className}`} {...p}>{children}</As>;
 
 export function Field({label, hint, children}: {label: React.ReactNode, hint?: React.ReactNode, children: React.ReactNode}) {
   return <label className="field"><span className="field__label">{label}{hint && <span className="field__hint">{hint}</span>}</span>{children}</label>;
 }
+// People count with - and + buttons. The field may be empty while typing; it settles on 1-20 when you leave it.
+export function PeopleStepper({value, onChange, name, label = 'People to cook for'}: {value?: number, onChange?: (n: number) => void, name?: string, label?: string}) {
+  const [text, setText] = useState(String(value ?? 2));
+  useEffect(() => { if (value != null && Number(text) !== value) setText(String(value)); }, [value]); // eslint-disable-line react-hooks/exhaustive-deps
+  const settle = (raw: string) => { const n = Math.max(1, Math.min(20, Math.round(Number(raw)) || 1)); setText(String(n)); onChange?.(n); return n; };
+  const step = (d: number) => settle(String((Number(text) || 1) + d));
+  return <div className="field"><span className="field__label" id={name ? `${name}-label` : undefined}>{label}</span>
+    <div className="stepper">
+      <button type="button" className="stepper__btn" aria-label="One fewer person" onClick={() => step(-1)} disabled={Number(text) <= 1}>−</button>
+      <input type="number" inputMode="numeric" min={1} max={20} name={name} aria-label={label} value={text}
+        onChange={e => { setText(e.target.value); const n = Number(e.target.value); if (n >= 1 && n <= 20) onChange?.(Math.round(n)); }}
+        onBlur={e => settle(e.target.value)} />
+      <button type="button" className="stepper__btn" aria-label="One more person" onClick={() => step(1)} disabled={Number(text) >= 20}>+</button>
+    </div></div>;
+}
 export function Checks({name, options, selected = [], label = (x: string) => x}: {name: string, options: string[], selected?: string[], label?: (x: string) => string}) {
   return <div className="checks">{options.map(x => <label key={x} className="check-chip"><input type="checkbox" name={name} value={x} defaultChecked={selected.includes(x)} /><span>{label(x)}</span></label>)}</div>;
 }
 
-export function VisitRow({v, who = 'chef'}: {v: any, who?: 'chef' | 'household'}) {
+export function VisitRow({v, who = 'chef', pay = false}: {v: any, who?: 'chef' | 'household', pay?: boolean}) {
   const name = who === 'chef' ? (v.chef_name || 'Finding a chef') : v.household_name;
   return <li><Link prefetch={false} className="visit-row" href={`/visit/${v.id}`}>
     <span className="visit-row__date"><strong>{dateLabel(v.date)}</strong><span>{clock(v.start_min)} · {Math.round(v.minutes / 60)}h</span></span>
     <span className="visit-row__main"><strong>{name}</strong>
       <span className="muted"> · {(TIERS as any)[v.tier]?.name}{v.trial ? ' · trial' : ''}{v.relation === 'backup' ? ' · you’re the backup' : ''}</span>
+      {pay && v.labor > 0 && <span className="ok-text">You earn {money(v.labor)}</span>}
       {v.coverage === 'covered' && <span className="ok-text">Covered by your backup</span>}
       {v.coverage === 'offered' && v.status === 'uncovered' && <span className="wait-text">Asking backup chefs now</span>}
       {v.coverage === 'fallback_offered' && <span className="danger-text">Choose groceries or a refund</span>}

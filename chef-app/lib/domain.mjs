@@ -9,6 +9,8 @@ export const BRAND = {
   logoReversed: '/brand/tava-logo-reversed.svg',
   mark: '/brand/tava-mark.svg',
   appIcon: '/brand/tava-app-icon.svg',
+  // Shown on visit pages for urgent allergy or safety problems. Empty = no phone line shown yet (set before launch).
+  supportPhone: '',
 };
 
 export const ZONE = 'America/Los_Angeles';
@@ -27,13 +29,15 @@ export const NEIGHBORHOODS = {
 export const PILOT_NEIGHBORHOODS = Object.keys(NEIGHBORHOODS).filter(k => NEIGHBORHOODS[k].pilot);
 
 export const TIERS = {
-  prep: {name: 'Ingredient prep', short: 'Prep', hours: 2, groceryPerPerson: 2500,
+  // mealsPerPerson: PLACEHOLDER estimates of portions a chef leaves per person per visit, used only to show an
+  // approximate price per meal. Replace with numbers your pilot chefs commit to. null = not a meals service.
+  prep: {name: 'Ingredient prep', short: 'Prep', hours: 2, groceryPerPerson: 2500, mealsPerPerson: null,
     blurb: 'Washing, chopping, marinating and portioning. You do the cooking.'},
-  meal_prep: {name: 'Weekly meal prep', short: 'Meal prep', hours: 4, groceryPerPerson: 4500,
+  meal_prep: {name: 'Weekly meal prep', short: 'Meal prep', hours: 4, groceryPerPerson: 4500, mealsPerPerson: 5,
     blurb: 'Your chef plans, cooks and packs the week’s meals, then cleans up.'},
-  meal_prep_dinner: {name: 'Meal prep + dinner', short: 'Prep + dinner', hours: 6, groceryPerPerson: 6000,
+  meal_prep_dinner: {name: 'Meal prep + dinner', short: 'Prep + dinner', hours: 6, groceryPerPerson: 6000, mealsPerPerson: 6,
     blurb: 'Weekly meal prep plus one dinner cooked and served that evening.'},
-  event: {name: 'Dinner or event', short: 'Event', hours: 5, groceryPerPerson: 4000,
+  event: {name: 'Dinner or event', short: 'Event', hours: 5, groceryPerPerson: 4000, mealsPerPerson: 1,
     blurb: 'A dinner for guests, cooked and served in your home.'},
 };
 
@@ -44,10 +48,17 @@ export const GROCERY_MODES = {
 
 export const DIETS = ['vegetarian', 'vegan', 'pescatarian', 'gluten-free', 'dairy-free', 'halal', 'kosher-style', 'low-carb', 'high-protein'];
 export const ALLERGENS = ['peanuts', 'tree nuts', 'shellfish', 'fish', 'eggs', 'milk', 'wheat', 'soy', 'sesame'];
+// Goals are what the household is eating for. Shown to chefs in the brief; not a hard filter.
+// 'high protein' stays accepted for profiles saved before it was folded into the high-protein diet, but isn't offered.
+export const GOALS = ['eat cleaner', 'high protein', 'build muscle', 'lose weight', 'more vegetables', 'balanced macros', 'home-style or heritage cooking', 'try new cuisines'];
+export const GOALS_OFFERED = GOALS.filter(g => g !== 'high protein');
 export const CUISINES = ['californian', 'italian', 'mexican', 'indian', 'japanese', 'chinese', 'korean', 'thai', 'mediterranean', 'middle eastern', 'french', 'american', 'west african'];
 
 export const FEE_RATE = 0.15;            // platform fee on labor (hypothesis)
 export const RELIABILITY_FEE = 2000;     // per visit, funds paid standby (hypothesis)
+// Pilot perk, one switch: weekly and every-other-week plans include the backup chef guarantee at no charge.
+// Trials still show it as a $20 add-on. Set to false to charge it on plans again; nothing else needs changing.
+export const PLAN_BACKUP_INCLUDED = true;
 export const MAX_PEOPLE = 20;
 export const MENU_LOCK_HOURS = 24;       // menu must be approved this long before a visit, else playbook favorites
 
@@ -145,7 +156,7 @@ export function visitMinutes(tier, groceryMode) {
   return Math.round((t.hours + g.shoppingHours) * 60);
 }
 // Quote for one visit. Server recomputes this on every booking; the client only previews it.
-export function quote({tier, groceryMode, people, hourlyRate, reliability}) {
+export function quote({tier, groceryMode, people, hourlyRate, reliability, plan = false}) {
   const t = TIERS[tier] || fail('Choose a service tier.');
   if (!GROCERY_MODES[groceryMode]) fail('Choose how groceries are handled.');
   const headcount = intIn(people, 1, MAX_PEOPLE, 'People');
@@ -153,10 +164,21 @@ export function quote({tier, groceryMode, people, hourlyRate, reliability}) {
   const minutes = visitMinutes(tier, groceryMode);
   const labor = Math.round(rate * minutes / 60);
   const fee = Math.round(labor * FEE_RATE);
-  const reliabilityFee = reliability ? RELIABILITY_FEE : 0;
+  const backupIncluded = !!(plan && PLAN_BACKUP_INCLUDED);
+  const reliabilityFee = reliability && !backupIncluded ? RELIABILITY_FEE : 0;
   const groceryDeposit = groceryMode === 'chef_shops' ? t.groceryPerPerson * headcount : 0;
-  return {tier, groceryMode, people: headcount, hourlyRate: rate, minutes, labor, fee, reliabilityFee,
+  return {tier, groceryMode, people: headcount, hourlyRate: rate, minutes, labor, fee, reliabilityFee, backupIncluded,
     service: labor + fee + reliabilityFee, groceryDeposit, total: labor + fee + reliabilityFee + groceryDeposit};
+}
+
+// What a household sees as the price of one visit. ONE definition used on every screen:
+// chef time + platform fee + estimated groceries (+ the optional backup guarantee when chosen).
+// Groceries are an estimate billed at cost from receipts, so the total is "estimated".
+export function visitPrice(q, {backup = false, plan = false} = {}) {
+  const backupFee = backup && !(plan && PLAN_BACKUP_INCLUDED) ? (q.reliabilityFee || RELIABILITY_FEE) : 0;
+  const total = q.labor + q.fee + q.groceryDeposit + backupFee;
+  const meals = (TIERS[q.tier]?.mealsPerPerson || 0) * q.people;
+  return {chef: q.labor, fee: q.fee, groceries: q.groceryDeposit, backup: backupFee, total, meals, perMeal: meals ? Math.round(total / meals) : null};
 }
 
 // Household cancellation policy (hypothesis): >=48h free, 24-48h half the chef's labor, <24h full labor.
@@ -224,8 +246,9 @@ export function scoreChef(chef, need, stats = {}, {slotFit = null} = {}) {
   const vCuisines = new Set(verified.filter(d => cuisines.includes(d.cuisine)).map(d => d.cuisine));
   const dCuisines = new Set(dishes.filter(d => cuisines.includes(d.cuisine) && !vCuisines.has(d.cuisine)).map(d => d.cuisine));
   score += Math.min(vCuisines.size, 3) * 10 + Math.min(dCuisines.size, 3) * 3;
-  if (vCuisines.size) reasons.push(`Has cooked ${[...vCuisines].join(', ')} on real visits`);
-  if (dCuisines.size) reasons.push(`Also offers ${[...dCuisines].join(', ')}`);
+  const title = c => c.replace(/\b\w/g, x => x.toUpperCase());
+  if (vCuisines.size) reasons.push(`Has cooked ${[...vCuisines].map(title).join(', ')} on Tava visits`);
+  if (dCuisines.size) reasons.push(`Also offers ${[...dCuisines].map(title).join(', ')}`);
   if (diets.length) {
     const fits = d => diets.every(x => (d.tags || []).includes(x)) && !(d.allergens || []).some(a => allergies.includes(a));
     const vFit = verified.filter(fits).length, dFit = dishes.filter(fits).length - vFit;
@@ -258,3 +281,4 @@ export function scoreChef(chef, need, stats = {}, {slotFit = null} = {}) {
 // the scale honest: each extra point matters less near the top. Typical strong matches (score 30-45) land 8-9.
 export const fitScore = score => Math.round(100 * (1 - Math.exp(-Math.max(0, score) / 18))) / 10;
 export const fitBand = fit => fit >= 8.5 ? 'high' : fit >= 6.5 ? 'mid' : 'low';
+export const FIT_LABEL = {high: 'Great fit', mid: 'Good fit', low: 'Possible fit'};

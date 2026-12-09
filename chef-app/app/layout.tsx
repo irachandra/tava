@@ -6,7 +6,7 @@ import {BRAND} from '../lib/domain.mjs';
 
 export const metadata = {
   title: `${BRAND.name} — ${BRAND.tagline}`,
-  description: 'Vetted personal chefs for San Francisco households, with a pre-briefed backup when your chef can\'t make it.',
+  description: 'Personal chefs for San Francisco households, with a named backup chef at the same price when yours can\'t make it.',
   icons: {icon: BRAND.mark, apple: BRAND.appIcon},
 };
 export const viewport = {

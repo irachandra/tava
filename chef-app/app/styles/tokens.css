@@ -1,4 +1,4 @@
-/* Tava design tokens. Color roles: paprika = actions, fig = identity, basil = trust, saffron = highlights, beet = alerts only. */
+/* Tava design tokens. Color roles: paprika = actions, fig = identity, basil = trust, saffron = highlights, beet = allergy and food-safety alerts only; other problems use ink. */
 @font-face { font-family: Fraunces; src: url('/fonts/Fraunces-latin-full-normal.woff2') format('woff2'); font-weight: 100 900; font-style: normal; font-display: swap; }
 @font-face { font-family: Figtree; src: url('/fonts/Figtree-latin-wght-normal.woff2') format('woff2'); font-weight: 300 900; font-style: normal; font-display: swap; }
 :root {
@@ -59,7 +59,7 @@
     --brand-strong: #f07a5c;
     --on-brand: #1a1714;
     --brand-tint: #3d2219;
-    --fig: #85587a;
+    --fig: #6b4462;
     --on-fig: #fbf7f1;
     --fig-text: #e8c9df;
     --fig-tint: #2e2029;

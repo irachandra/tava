@@ -2,7 +2,7 @@
 import {randomUUID, randomBytes, createHash} from 'node:crypto';
 import {j} from './db.mjs';
 import {
-  BRAND, TIERS, GROCERY_MODES, NEIGHBORHOODS, PILOT_NEIGHBORHOODS, DIETS, ALLERGENS, CUISINES, CHECKLIST, ACTIVE_STATES,
+  BRAND, TIERS, GROCERY_MODES, NEIGHBORHOODS, PILOT_NEIGHBORHOODS, DIETS, ALLERGENS, CUISINES, GOALS, GOALS_OFFERED, CHECKLIST, PLAN_BACKUP_INCLUDED, ACTIVE_STATES,
   MENU_LOCK_HOURS, AppError, fail, clean, listOf, intIn, isoDate, minuteOfDay, quote, visitMinutes, cancellationCharge,
   allergenConflicts, dietGaps, eligibility, scoreChef, hoursUntil, localToday, addDays, weekday, nextWeekday, clock,
   DAY_NAMES, money, groceryTrueUp, groceryCap, billableGroceries, localToUtc, bayesRating, callOutRate, slotStart,
@@ -44,18 +44,24 @@ export const signOut = async (db, token) => { if (token) await db.run('DELETE FR
 // Email sign-in links. Only a hash of the token is stored; links work once and expire after 15 minutes.
 export const LOGIN_MINUTES = 15;
 const hashToken = t => createHash('sha256').update(t).digest('hex');
-export async function requestLogin(db, email, now = Date.now()) {
+export async function requestLogin(db, email, now = Date.now(), bookingDraft = null) {
   const user = await db.get('SELECT * FROM users WHERE email=?', clean(email, 120).toLowerCase());
   if (!user) return null; // callers respond identically either way, so emails can't be probed
   const token = randomBytes(32).toString('base64url');
-  await db.run('INSERT INTO login_tokens(token_hash,user_id,expires_at) VALUES(?,?,?)', hashToken(token), user.id, stampOf(now + LOGIN_MINUTES * 60000));
+  await db.run('INSERT INTO login_tokens(token_hash,user_id,expires_at,booking_draft) VALUES(?,?,?,?)',
+    hashToken(token), user.id, stampOf(now + LOGIN_MINUTES * 60000), user.role === 'household' && bookingDraft ? j(bookingDraft) : null);
   return {token, user};
 }
 export async function verifyLogin(db, token, now = Date.now()) {
-  const row = await db.get('SELECT * FROM login_tokens WHERE token_hash=?', hashToken(String(token || '')));
-  if (!row || row.used_at || row.expires_at <= stampOf(now)) fail('This sign-in link has expired. Request a new one.', 401);
-  await db.run('UPDATE login_tokens SET used_at=? WHERE token_hash=?', stampOf(now), row.token_hash);
-  return await signIn(db, row.user_id, now);
+  return db.tx(async () => {
+    const t = stampOf(now);
+    const row = await db.get(`UPDATE login_tokens SET used_at=?
+      WHERE token_hash=? AND used_at IS NULL AND expires_at>? RETURNING user_id, booking_draft`, t, hashToken(String(token || '')), t);
+    if (!row) fail('This sign-in link has expired. Request a new one.', 401);
+    const session = await signIn(db, row.user_id, now);
+    await db.run('UPDATE login_tokens SET booking_draft=NULL WHERE token_hash=?', hashToken(String(token || '')));
+    return {...session, bookingDraft: row.booking_draft};
+  });
 }
 // Fixed-window rate limit stored in SQLite so it holds across restarts and processes.
 export async function hit(db, key, limit, windowMs, now = Date.now()) {
@@ -69,7 +75,7 @@ export async function createAccount(db, input, now = Date.now()) {
   const name = clean(input.name, 80) || fail('Enter your name.');
   const email = clean(input.email, 120).toLowerCase();
   if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) fail('Enter a valid email.');
-  if (await db.get('SELECT 1 FROM users WHERE email=?', email)) fail('That email already has an account. Choose it from the list.', 409);
+  if (await db.get('SELECT 1 FROM users WHERE email=?', email)) fail('You already have an account with that email. Sign in instead.', 409);
   const user = {id: id(), name, email, role, created_at: stampOf(now)};
   await db.run('INSERT INTO users(id,name,email,role,created_at) VALUES(?,?,?,?,?)', user.id, user.name, user.email, user.role, user.created_at);
   return user;
@@ -118,23 +124,38 @@ export async function saveHousehold(db, user, input, now = Date.now()) {
     name: clean(input.name, 80) || fail('Name your household, for example "The Park family".'),
     neighborhood, address: input.address !== undefined ? clean(input.address, 160) : existing?.address || '', people: intIn(input.people, 1, 20, 'People'),
     diets: listOf(input.diets, DIETS, 'diets'), allergies: listOf(input.allergies, ALLERGENS, 'allergies'),
-    cuisines: listOf(input.cuisines, CUISINES, 'cuisines'), dislikes: clean(input.dislikes, 300),
+    cuisines: listOf(input.cuisines, CUISINES, 'cuisines'), goals: listOf(input.goals, GOALS, 'goals'), dislikes: clean(input.dislikes, 300),
+    other_allergies: input.other_allergies !== undefined ? clean(input.other_allergies, 200) : existing?.other_allergies || '',
     kitchen_notes: clean(input.kitchen_notes, 500), access_notes: input.access_notes !== undefined ? clean(input.access_notes, 300) : existing?.access_notes || '',
     budget: input.budget ? intIn(input.budget, 0, 500000, 'Weekly budget') : 0, tier, grocery_mode: groceryMode,
   };
   return await db.tx(async () => {
     const t = stampOf(now);
     if (existing) {
-      await db.run(`UPDATE households SET name=?,neighborhood=?,address=?,people=?,diets=?,allergies=?,cuisines=?,dislikes=?,kitchen_notes=?,access_notes=?,budget=?,tier=?,grocery_mode=?,version=version+1,updated_at=? WHERE id=?`,
-        h.name, h.neighborhood, h.address, h.people, j(h.diets), j(h.allergies), j(h.cuisines), h.dislikes, h.kitchen_notes, h.access_notes, h.budget, h.tier, h.grocery_mode, t, existing.id);
+      await db.run(`UPDATE households SET name=?,neighborhood=?,address=?,people=?,diets=?,allergies=?,other_allergies=?,cuisines=?,goals=?,dislikes=?,kitchen_notes=?,access_notes=?,budget=?,tier=?,grocery_mode=?,version=version+1,updated_at=? WHERE id=?`,
+        h.name, h.neighborhood, h.address, h.people, j(h.diets), j(h.allergies), h.other_allergies, j(h.cuisines), j(h.goals), h.dislikes, h.kitchen_notes, h.access_notes, h.budget, h.tier, h.grocery_mode, t, existing.id);
     } else {
-      await db.run(`INSERT INTO households(id,user_id,name,neighborhood,address,people,diets,allergies,cuisines,dislikes,kitchen_notes,access_notes,budget,tier,grocery_mode,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-        id(), user.id, h.name, h.neighborhood, h.address, h.people, j(h.diets), j(h.allergies), j(h.cuisines), h.dislikes, h.kitchen_notes, h.access_notes, h.budget, h.tier, h.grocery_mode, t, t);
+      await db.run(`INSERT INTO households(id,user_id,name,neighborhood,address,people,diets,allergies,other_allergies,cuisines,goals,dislikes,kitchen_notes,access_notes,budget,tier,grocery_mode,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+        id(), user.id, h.name, h.neighborhood, h.address, h.people, j(h.diets), j(h.allergies), h.other_allergies, j(h.cuisines), j(h.goals), h.dislikes, h.kitchen_notes, h.access_notes, h.budget, h.tier, h.grocery_mode, t, t);
     }
     if (!PILOT_NEIGHBORHOODS.includes(neighborhood)) await db.run('INSERT INTO waitlist(id,user_id,neighborhood,created_at) VALUES(?,?,?,?) ON CONFLICT DO NOTHING', id(), user.id, neighborhood, t);
     const same = (a, b) => JSON.stringify([...a].sort()) === JSON.stringify([...b].sort());
     if (existing && (!same(existing.allergies, h.allergies) || !same(existing.diets, h.diets) || existing.neighborhood !== h.neighborhood))
       await recheckHouseholdVisits(db, await householdFor(db, user), user, now);
+    if (existing && (existing.other_allergies || '') !== h.other_allergies && h.other_allergies) {
+      for (const v of await db.all("SELECT * FROM visits WHERE household_id=? AND status IN ('shopping','cooking')", existing.id)) {
+        await openIssue(db, v.id, 'allergy', 'urgent', 'Other allergies changed during the visit. Contact the household and chef immediately.', user.id, now);
+        const chef = await db.get('SELECT user_id FROM chefs WHERE id=?', v.chef_id);
+        if (chef) await notify(db, chef.user_id, v.id, 'Stop and check updated allergies', 'The household updated their allergies. Confirm the changes with the household before continuing.', now);
+        await bump(db, v, {allergy_recheck: 1}, now);
+      }
+      // Free-text allergies can't be filtered on, so tell each chef with an upcoming visit, and make them confirm again.
+      for (const v of await db.all(`SELECT * FROM visits WHERE household_id=? AND status IN ('scheduled','menu_proposed','menu_approved') AND chef_id IS NOT NULL`, existing.id)) {
+        if (v.status !== 'scheduled') await bump(db, v, {status: 'scheduled', menu_feedback: 'Allergies were updated: please check the menu again.'}, now);
+        const cu = await db.get('SELECT user_id FROM chefs WHERE id=?', v.chef_id);
+        if (cu) await notify(db, cu.user_id, v.id, 'Allergies updated', `${h.name} added other allergies: ${h.other_allergies}. Check your menu for ${v.date}.`, now);
+      }
+    }
     return await myHousehold(db, user);
   });
 }
@@ -204,9 +225,10 @@ export async function recomputeStats(db) {
 export async function publicChef(db, chefId) {
   const c = await db.get('SELECT * FROM chefs WHERE id=?', String(chefId));
   if (!c || c.status !== 'active') fail('Chef not found.', 404);
-  return {id: c.id, name: c.name, bio: c.bio, photo: c.photo, home_neighborhood: c.home_neighborhood, neighborhoods: c.neighborhoods,
-    tiers: c.tiers, diets: c.diets, allergy_safe: c.allergy_safe, hourly_rate: c.hourly_rate,
+  return {id: c.id, name: c.name, bio: c.bio, photo: c.photo, home_neighborhood: c.home_neighborhood, neighborhoods: c.neighborhoods, availability_confirmed_at: c.availability_confirmed_at || null,
+    tiers: c.tiers, diets: c.diets, allergy_safe: c.allergy_safe, hourly_rate: c.hourly_rate, food_handler: !!c.food_handler, checks: {background: c.background_check === 'clear', tasting: !!c.tasting_passed, food_handler: !!c.food_handler},
     dishes: await dishesOf(db, c.id), stats: await chefStats(db, c.id),
+    reviews: (await latestReviews(db, [c.id], 6)).get(c.id) || [],
     posts: await db.all('SELECT * FROM posts WHERE chef_id=? ORDER BY created_at DESC LIMIT 12', c.id)};
 }
 // Public browsing for visitors without an account: active chefs who serve a neighborhood and offer a service,
@@ -222,9 +244,12 @@ export async function browseChefs(db, input = {}) {
     .sort((a, b) => b.rank - a.rank || a.c.name.localeCompare(b.c.name)).slice(0, limit).map(x => x.c);
   const dishes = list.length ? await db.all(`SELECT chef_id, name FROM dishes WHERE active=1 AND chef_id IN (${list.map(() => '?').join(',')})
     ORDER BY times_cooked DESC, name`, ...list.map(c => c.id)) : [];
+  const reviews = await latestReviews(db, list.map(c => c.id), 1);
+  const dishPhotos = list.length ? await db.all(`SELECT chef_id, photo FROM dishes WHERE active=1 AND photo<>'' AND chef_id IN (${list.map(() => '?').join(',')}) ORDER BY times_cooked DESC`, ...list.map(c => c.id)) : [];
   return {total: matched.length,
-    chefs: list.map(c => ({id: c.id, name: c.name, bio: c.bio, home_neighborhood: c.home_neighborhood, neighborhoods: c.neighborhoods,
-      tiers: c.tiers, diets: c.diets, allergy_safe: c.allergy_safe, hourly_rate: c.hourly_rate, food_handler: !!c.food_handler,
+    chefs: list.map(c => ({id: c.id, name: c.name, bio: c.bio, photo: c.photo, review: reviews.get(c.id)?.[0] || null,
+      dish_photos: dishPhotos.filter(d => d.chef_id === c.id).slice(0, 3).map(d => d.photo), home_neighborhood: c.home_neighborhood, neighborhoods: c.neighborhoods,
+      tiers: c.tiers, diets: c.diets, allergy_safe: c.allergy_safe, hourly_rate: c.hourly_rate, food_handler: !!c.food_handler, checks: {background: c.background_check === 'clear', tasting: !!c.tasting_passed, food_handler: !!c.food_handler},
       dishes: dishes.filter(d => d.chef_id === c.id).slice(0, 3).map(d => d.name), stats: publicStats(c)}))};
 }
 export async function myChef(db, user) {
@@ -247,7 +272,7 @@ export async function saveChef(db, user, input, now = Date.now()) {
   const c = {name: clean(input.name, 80) || fail('Enter the name clients will see.'), bio: clean(input.bio, 600),
     home_neighborhood: NEIGHBORHOODS[input.home_neighborhood] ? input.home_neighborhood : fail('Choose your home neighborhood.'),
     neighborhoods: areas, tiers, diets: listOf(input.diets, DIETS, 'diets'), allergy_safe: listOf(input.allergy_safe, ALLERGENS, 'allergy training'),
-    hourly_rate: intIn(input.hourly_rate, 2500, 20000, 'Hourly rate (cents)'), photo: /^https:\/\//.test(input.photo || '') ? clean(input.photo, 400) : ''};
+    hourly_rate: intIn(input.hourly_rate, 2500, 20000, 'Hourly rate (cents)'), photo: input.photo === undefined ? (existing?.photo || '') : photoRef(input.photo)};
   const t = stampOf(now);
   return await db.tx(async () => {
     if (existing) {
@@ -290,10 +315,92 @@ export async function addDish(db, user, input, now = Date.now()) {
     j(listOf(input.tags, DIETS, 'diet tags')), j(listOf(input.allergens, ALLERGENS, 'allergens')), stampOf(now));
   return await dishesOf(db, c.id);
 }
+// ---------- Photos ----------
+// Pictures are resized in the browser (max 1600px, about 300 KB) and checked here by their first bytes, not their name.
+export const PHOTO_MAX_BYTES = 600 * 1024;
+const PHOTO_TYPES = {'image/jpeg': b => b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff,
+  'image/png': b => b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47,
+  'image/webp': b => b[0] === 0x52 && b[1] === 0x49 && b[2] === 0x46 && b[3] === 0x46 && b[8] === 0x57 && b[9] === 0x45 && b[10] === 0x42 && b[11] === 0x50};
+export const photoRef = v => typeof v === 'string' && /^\/api\/photos\/[0-9a-f-]{36}$/.test(v) ? v : (/^https:\/\//.test(v || '') ? clean(v, 400) : '');
+export async function savePhoto(db, user, mime, bytes, now = Date.now()) {
+  requireRole(user, 'chef', 'ops');
+  if (!PHOTO_TYPES[mime]) fail('Upload a JPEG, PNG or WebP picture.', 415);
+  if (!bytes.length) fail('That picture is empty.');
+  if (bytes.length > PHOTO_MAX_BYTES) fail('That picture is too large. Try a smaller one.', 413);
+  if (!PHOTO_TYPES[mime](bytes)) fail('That file is not a picture we can use.', 415);
+  const pid = id();
+  await db.run('INSERT INTO photos(id,owner_id,mime,bytes,size,created_at) VALUES(?,?,?,?,?,?)', pid, user.id, mime, bytes, bytes.length, stampOf(now));
+  return {id: pid, url: `/api/photos/${pid}`};
+}
+export async function getPhoto(db, photoId) {
+  if (!/^[0-9a-f-]{36}$/.test(String(photoId))) fail('Not found.', 404);
+  const p = await db.get('SELECT mime, bytes FROM photos WHERE id=?', String(photoId)) || fail('Not found.', 404);
+  return {mime: p.mime, bytes: p.bytes instanceof Uint8Array ? p.bytes : new Uint8Array(p.bytes)};
+}
+// A photo can only be attached by the chef who uploaded it.
+async function ownPhoto(db, user, ref) {
+  const r = photoRef(ref);
+  if (!r) return '';
+  if (r.startsWith('/api/photos/') && !await db.get('SELECT 1 FROM photos WHERE id=? AND owner_id=?', r.slice(12), user.id)) fail('Upload the picture again.', 403);
+  return r;
+}
+export async function setChefPhoto(db, user, input, now = Date.now()) {
+  requireRole(user, 'chef');
+  const c = await chefFor(db, user) || fail('Create your profile first.', 404);
+  await db.run('UPDATE chefs SET photo=?,version=version+1,updated_at=? WHERE id=?', await ownPhoto(db, user, input.photo), stampOf(now), c.id);
+  return await myChef(db, user);
+}
+export async function setDishPhoto(db, user, dishId, input) {
+  requireRole(user, 'chef');
+  const c = await chefFor(db, user) || fail('Create your profile first.', 404);
+  const r = await db.run('UPDATE dishes SET photo=? WHERE id=? AND chef_id=? AND active=1', await ownPhoto(db, user, input.photo), String(dishId), c.id);
+  if (!r.changes) fail('Dish not found.', 404);
+  return await dishesOf(db, c.id);
+}
+
+// ---------- Analytics ----------
+// Anonymous funnel events only: a fixed list of names, a random browser id, a path and a few known properties.
+export const TRACKED = ['landing_view', 'search_submit', 'browse_view', 'chef_profile_view', 'quiz_start', 'quiz_complete', 'matches_view',
+  'booking_sheet_open', 'signup_view', 'signup_complete', 'cook_page_view', 'chef_apply_start'];
+const TRACK_PROPS = ['service', 'neighborhood', 'chef_id', 'tier', 'kind', 'source', 'results'];
+export async function track(db, user, input, now = Date.now()) {
+  const name = TRACKED.includes(input.name) ? input.name : fail('Unknown event.');
+  const anon = /^[a-z0-9-]{8,64}$/i.test(String(input.anon || '')) ? String(input.anon) : fail('Missing id.');
+  const props = {};
+  for (const k of TRACK_PROPS) if (input.props?.[k] != null) props[k] = clean(input.props[k], 60);
+  await db.run('INSERT INTO analytics_events(id,name,anon_id,user_id,role,path,props,created_at) VALUES(?,?,?,?,?,?,?,?)',
+    id(), name, anon, user?.id || null, user?.role || 'guest', clean(input.path, 120).replace(/\?.*$/, ''), j(props), stampOf(now));
+  return {ok: true};
+}
+// The pilot funnel for the last N days: people (browser ids) at each step, then bookings from the real tables.
+export async function funnel(db, now = Date.now(), days = 30) {
+  const since = stampOf(now - days * 864e5);
+  const people = async name => Number((await db.get('SELECT COUNT(DISTINCT anon_id) n FROM analytics_events WHERE name=? AND created_at>=?', name, since)).n);
+  const steps = [
+    ['Visited the home page', await people('landing_view')],
+    ['Searched or took the quiz', Number((await db.get("SELECT COUNT(DISTINCT anon_id) n FROM analytics_events WHERE name IN ('search_submit','quiz_complete') AND created_at>=?", since)).n)],
+    ['Saw matches with prices', await people('matches_view')],
+    ['Opened a booking sheet', await people('booking_sheet_open')],
+    ['Created an account (household)', Number((await db.get("SELECT COUNT(*) n FROM users WHERE role='household' AND created_at>=?", since)).n)],
+    ['Booked a trial', Number((await db.get('SELECT COUNT(*) n FROM visits WHERE trial=1 AND created_at>=?', since)).n)],
+    ['Trial completed', Number((await db.get("SELECT COUNT(*) n FROM visits WHERE trial=1 AND status='completed' AND created_at>=?", since)).n)],
+    ['Started a weekly plan', Number((await db.get('SELECT COUNT(*) n FROM plans WHERE created_at>=?', since)).n)],
+  ];
+  return {days, steps: steps.map(([label, n]) => ({label, n}))};
+}
+
 export async function removeDish(db, user, dishId) {
   requireRole(user, 'chef');
   const c = await chefFor(db, user) || fail('Create your profile first.', 404);
   const r = await db.run('UPDATE dishes SET active=0 WHERE id=? AND chef_id=?', String(dishId), c.id);
+  if (!r.changes) fail('Dish not found.', 404);
+  return await dishesOf(db, c.id);
+}
+// Undo for a removed dish (removal only hides it).
+export async function restoreDish(db, user, dishId) {
+  requireRole(user, 'chef');
+  const c = await chefFor(db, user) || fail('Create your profile first.', 404);
+  const r = await db.run('UPDATE dishes SET active=1 WHERE id=? AND chef_id=?', String(dishId), c.id);
   if (!r.changes) fail('Dish not found.', 404);
   return await dishesOf(db, c.id);
 }
@@ -308,6 +415,7 @@ export async function addAvailability(db, user, input, now = Date.now()) {
   requireRole(user, 'chef');
   const c = await chefFor(db, user) || fail('Create your profile first.', 404);
   const date = isoDate(input.date), start = minuteOfDay(input.start_min, 'Start'), end = intIn(input.end_min, 1, 1440, 'End');
+  if (end <= start) fail('End time must be after the start time.');
   if (end - start < 120) fail('Blocks must be at least 2 hours.');
   if (date < localToday(now)) fail('Choose today or a future date.');
   const kind = input.kind === 'standby' ? 'standby' : 'work';
@@ -321,6 +429,54 @@ export async function addAvailability(db, user, input, now = Date.now()) {
     }
     return await myAvailability(db, user, now);
   });
+}
+// "Your usual week": the same hours on chosen weekdays for the next N weeks. Days that already overlap are skipped, not errors.
+export async function setUsualWeek(db, user, input, now = Date.now()) {
+  requireRole(user, 'chef');
+  const c = await chefFor(db, user) || fail('Create your profile first.', 404);
+  const days = Array.isArray(input.weekdays) ? [...new Set(input.weekdays.map(Number))].filter(d => d >= 0 && d <= 6) : [];
+  if (!days.length) fail('Pick at least one day of the week.');
+  const start = minuteOfDay(input.start_min, 'Start'), end = intIn(input.end_min, 1, 1440, 'End');
+  if (end <= start) fail('End time must be after the start time.');
+  if (end - start < 120) fail('Blocks must be at least 2 hours.');
+  const weeks = intIn(input.weeks || 4, 1, 12, 'Weeks');
+  const kind = input.kind === 'standby' ? 'standby' : 'work';
+  const today = localToday(now);
+  const from = input.from ? isoDate(input.from) : today;
+  if (from < today) fail('Choose today or a future date.');
+  return await db.tx(async () => {
+    let added = 0, skipped = 0;
+    for (let i = 0; i < weeks * 7; i++) {
+      const d = addDays(from, i);
+      if (!days.includes(weekday(d))) continue;
+      if (await db.get('SELECT 1 FROM availability WHERE chef_id=? AND date=? AND active=1 AND start_min<? AND end_min>?', c.id, d, end, start)) { skipped++; continue; }
+      await db.run('INSERT INTO availability(id,chef_id,date,start_min,end_min,kind) VALUES(?,?,?,?,?,?)', id(), c.id, d, start, end, kind);
+      added++;
+    }
+    return {added, skipped, availability: await myAvailability(db, user, now)};
+  });
+}
+// Mark whole days off. A day with a booked visit keeps its time: the chef calls out of the visit instead, so a backup is found.
+export async function clearDays(db, user, input, now = Date.now()) {
+  requireRole(user, 'chef');
+  const c = await chefFor(db, user) || fail('Create your profile first.', 404);
+  const dates = Array.isArray(input.dates) ? [...new Set(input.dates.map(d => isoDate(d)))] : [];
+  if (!dates.length || dates.length > 120) fail('Pick 1 to 120 days.');
+  return await db.tx(async () => {
+    let cleared = 0; const kept = [];
+    for (const d of dates) {
+      if (await db.get(`SELECT 1 FROM visits WHERE chef_id=? AND date=? AND status IN ${ACTIVE_SQL}`, c.id, d)) { kept.push(d); continue; }
+      const r = await db.run('UPDATE availability SET active=0 WHERE chef_id=? AND date=? AND active=1', c.id, d);
+      cleared += r.changes || 0;
+    }
+    return {cleared, kept, availability: await myAvailability(db, user, now)};
+  });
+}
+export async function confirmCalendar(db, user, now = Date.now()) {
+  requireRole(user, 'chef');
+  const c = await chefFor(db, user) || fail('Create your profile first.', 404);
+  await db.run('UPDATE chefs SET availability_confirmed_at=? WHERE id=?', stampOf(now), c.id);
+  return {availability_confirmed_at: stampOf(now)};
 }
 export async function removeAvailability(db, user, blockId, now = Date.now()) {
   requireRole(user, 'chef');
@@ -406,7 +562,7 @@ async function candidates(db, exclude = []) {
   const version = (await db.get("SELECT value FROM meta WHERE key='roster'")).value;
   if (db.cache.roster?.version !== version) {
     const dishes = new Map();
-    for (const d of await db.all("SELECT d.id, d.chef_id, d.name, d.cuisine, d.tags, d.allergens, d.times_cooked FROM dishes d JOIN chefs c ON c.id=d.chef_id WHERE c.status='active' AND d.active=1 ORDER BY d.times_cooked DESC, d.name"))
+    for (const d of await db.all("SELECT d.id, d.chef_id, d.name, d.cuisine, d.tags, d.allergens, d.times_cooked, d.photo FROM dishes d JOIN chefs c ON c.id=d.chef_id WHERE c.status='active' AND d.active=1 ORDER BY d.times_cooked DESC, d.name"))
       (dishes.get(d.chef_id) || dishes.set(d.chef_id, []).get(d.chef_id)).push(Object.freeze(d));
     const stats = new Map((await db.all("SELECT s.* FROM chef_stats s JOIN chefs c ON c.id=s.chef_id WHERE c.status='active'")).map(r => [r.chef_id, Object.freeze(r)]));
     db.cache.roster = {version, list: (await db.all("SELECT * FROM chefs WHERE status='active'"))
@@ -449,6 +605,22 @@ function baseRanking(db, pool, need) {
 export async function matches(db, user, input = {}, now = Date.now()) {
   requireRole(user, 'household');
   const h = await householdFor(db, user) || fail('Tell us about your household first.', 404);
+  return await rankMatches(db, h, input, now);
+}
+// Matches for a visitor without an account: the same ranking, from the answers to the short quiz.
+// Nothing is stored. Booking still needs an account; the answers then become the household profile.
+export async function guestMatches(db, input = {}, now = Date.now()) {
+  const split = v => Array.isArray(v) ? v : String(v ?? '').split(',').map(x => x.trim()).filter(Boolean);
+  const h = {
+    neighborhood: NEIGHBORHOODS[input.neighborhood] ? input.neighborhood : fail('Choose your neighborhood.'),
+    tier: TIERS[input.tier] ? input.tier : 'meal_prep', grocery_mode: GROCERY_MODES[input.grocery_mode] ? input.grocery_mode : 'chef_shops',
+    people: intIn(input.people || 1, 1, 20, 'People'), budget: 0,
+    allergies: listOf(split(input.allergies), ALLERGENS, 'allergies'), diets: listOf(split(input.diets), DIETS, 'diets'),
+    cuisines: listOf(split(input.cuisines), CUISINES, 'cuisines'),
+  };
+  return await rankMatches(db, h, {...input, limit: Math.min(Number(input.limit) || 12, 20)}, now);
+}
+async function rankMatches(db, h, input, now) {
   if (!PILOT_NEIGHBORHOODS.includes(h.neighborhood)) return {waitlisted: true, neighborhood: NEIGHBORHOODS[h.neighborhood].name, results: []};
   const tier = TIERS[input.tier] ? input.tier : h.tier, groceryMode = GROCERY_MODES[input.grocery_mode] ? input.grocery_mode : h.grocery_mode;
   const cadence = input.cadence === 'biweekly' ? 'biweekly' : 'weekly';
@@ -466,15 +638,31 @@ export async function matches(db, user, input = {}, now = Date.now()) {
     .sort((a, b) => b.score - a.score || a.chef.hourly_rate - b.chef.hourly_rate) : window);
   // Bookable chefs first (score order kept within each group): the top card should be one you can actually book.
   const ranked = [...scored.filter(r => open.get(r.chef.id).length), ...scored.filter(r => !open.get(r.chef.id).length)];
+  const shown = ranked.slice(0, limit);
+  const reviews = await latestReviews(db, shown.map(r => r.chef.id), 1);
   return {waitlisted: false, tier, grocery_mode: groceryMode, cadence, pref, excluded: pool.length - byBase.length, total: byBase.length,
-    results: ranked.slice(0, limit).map(r => ({
+    results: shown.map(r => ({
       chef: {id: r.chef.id, name: r.chef.name, bio: r.chef.bio, photo: r.chef.photo, hourly_rate: r.chef.hourly_rate, home_neighborhood: r.chef.home_neighborhood,
-        dishes: r.chef.dishes.slice(0, 6).map(d => ({id: d.id, name: d.name, cuisine: d.cuisine, times_cooked: d.times_cooked})), diets: r.chef.diets,
-        allergy_safe: r.chef.allergy_safe, food_handler: r.chef.food_handler},
+        dishes: r.chef.dishes.slice(0, 6).map(d => ({id: d.id, name: d.name, cuisine: d.cuisine, times_cooked: d.times_cooked, photo: d.photo || ''})), diets: r.chef.diets,
+        allergy_safe: r.chef.allergy_safe, food_handler: r.chef.food_handler, checks: {background: r.chef.background_check === 'clear', tasting: !!r.chef.tasting_passed, food_handler: !!r.chef.food_handler}},
       stats: publicStats(r.stats), score: r.score, reasons: r.reasons,
-      quote: quote({tier, groceryMode, people: h.people, hourlyRate: r.chef.hourly_rate, reliability: true}),
-      openings: open.get(r.chef.id),
+      quote: quote({tier, groceryMode, people: h.people, hourlyRate: r.chef.hourly_rate, reliability: false}),
+      openings: open.get(r.chef.id), review: reviews.get(r.chef.id)?.[0] || null,
     }))};
+}
+
+// ---------- Reviews ----------
+// Only reviews the household agreed to show. Never a name: the neighborhood and month are the attribution.
+async function latestReviews(db, chefIds, perChef = 3) {
+  const out = new Map();
+  if (!chefIds.length) return out;
+  const rows = await db.all(`SELECT v.chef_id, v.rating, v.review, v.date, h.neighborhood FROM visits v JOIN households h ON h.id=v.household_id
+    WHERE v.review_public=1 AND v.review<>'' AND v.chef_id IN (${chefIds.map(() => '?').join(',')}) ORDER BY v.date DESC`, ...chefIds);
+  for (const r of rows) {
+    const list = out.get(r.chef_id) || out.set(r.chef_id, []).get(r.chef_id);
+    if (list.length < perChef) list.push({rating: r.rating, text: r.review, month: r.date.slice(0, 7), neighborhood: NEIGHBORHOODS[r.neighborhood]?.name || ''});
+  }
+  return out;
 }
 // Backup for one visit: the best other eligible chef who is actually free (work or standby) at that time.
 async function freeBackup(db, need, excludeIds, date, start, minutes, ranked = null) {
@@ -494,9 +682,9 @@ async function insertVisit(db, v, now) {
     v.id, v.plan_id, v.household_id, v.chef_id, v.original_chef_id ?? v.chef_id, v.backup_chef_id, v.tier, v.grocery_mode, v.people, v.trial ? 1 : 0, v.date, v.start_min, v.minutes, slotStart(v.date, v.start_min),
     v.hourly_rate, v.labor, v.fee, v.reliability_fee, v.grocery_deposit, groceryCap(v.grocery_deposit), v.request_key, t, t);
 }
-function priced(h, chef, tier, groceryMode, reliability, hourlyRate = chef.hourly_rate, people = h.people) {
+function priced(h, chef, tier, groceryMode, reliability, hourlyRate = chef.hourly_rate, people = h.people, plan = false) {
   if (!chef.tiers.includes(tier)) fail(`${chef.name} does not offer ${TIERS[tier].name.toLowerCase()}.`);
-  return quote({tier, groceryMode, people, hourlyRate, reliability});
+  return quote({tier, groceryMode, people, hourlyRate, reliability, plan});
 }
 const activeChef = async (db, chefId) => {
   const c = await db.get("SELECT * FROM chefs WHERE id=? AND status='active'", String(chefId || ''));
@@ -509,7 +697,7 @@ export async function quoteFor(db, user, input) {
   const h = await householdFor(db, user) || fail('Tell us about your household first.', 404);
   const chef = await activeChef(db, input.chef_id);
   const tier = TIERS[input.tier] ? input.tier : h.tier, groceryMode = GROCERY_MODES[input.grocery_mode] ? input.grocery_mode : h.grocery_mode;
-  return priced(h, chef, tier, groceryMode, input.reliability !== false);
+  return priced(h, chef, tier, groceryMode, false);
 }
 // The address and access notes are asked for when booking, not at sign-up.
 async function ensureAddress(db, h, input, now) {
@@ -519,7 +707,7 @@ async function ensureAddress(db, h, input, now) {
   if (!(address || h.address)) fail('Add the address where your chef will cook.');
 }
 
-// A one-time paid trial visit, the recommended first step before a weekly plan. Reliability is opt-in on trials.
+// A one-time trial visit. Replacement search has no separate pilot charge.
 export async function bookTrial(db, user, input, now = Date.now()) {
   requireRole(user, 'household');
   const key = clean(input.request_key, 80) || fail('Missing request key.');
@@ -535,7 +723,7 @@ export async function bookTrial(db, user, input, now = Date.now()) {
   const date = isoDate(input.date), start = minuteOfDay(input.start_min);
   assertBookable(date, start, now);
   const reliability = input.reliability === true;
-  const q = priced(h, chef, tier, groceryMode, reliability);
+  const q = priced(h, chef, tier, groceryMode, false);
   const vid = id();
   await db.tx(async () => {
     await ensureAddress(db, h, input, now);
@@ -555,6 +743,23 @@ export async function bookTrial(db, user, input, now = Date.now()) {
 function planDates(firstDate, cadence, count) {
   return Array.from({length: count}, (_, i) => addDays(firstDate, i * stepDays(cadence)));
 }
+async function recurringAvailability(db, householdId, chefId, dates, start, minutes) {
+  return mapAsync(dates, async date => ({
+    date, available: !!await freeFor(db, chefId, date, start, minutes),
+    householdConflict: !!await householdClash(db, householdId, date, start, minutes),
+  }));
+}
+
+export async function planPreview(db, user, input, now = Date.now()) {
+  requireRole(user, 'household');
+  const h = await householdFor(db, user) || fail('Tell us about your household first.', 404);
+  const chef = await activeChef(db, input.chef_id);
+  const tier = TIERS[input.tier] ? input.tier : h.tier;
+  const groceryMode = GROCERY_MODES[input.grocery_mode] ? input.grocery_mode : h.grocery_mode;
+  const first = isoDate(input.first_date, 'First visit'), start = minuteOfDay(input.start_min);
+  assertBookable(first, start, now);
+  return recurringAvailability(db, h.id, chef.id, planDates(first, input.cadence, PLAN_HORIZON), start, visitMinutes(tier, groceryMode));
+}
 // Weekly or biweekly plan. The price is locked on the plan. Each visit gets a backup who is actually free that day,
 // preferring the household's named backup.
 export async function startPlan(db, user, input, now = Date.now()) {
@@ -572,8 +777,9 @@ export async function startPlan(db, user, input, now = Date.now()) {
   const first = isoDate(input.first_date, 'First visit');
   const start = minuteOfDay(input.start_min);
   assertBookable(first, start, now);
-  const reliability = input.reliability !== false;
-  const q = priced(h, chef, tier, groceryMode, reliability);
+  // With the pilot perk on, every plan gets the backup chef guarantee, included.
+  const reliability = PLAN_BACKUP_INCLUDED || input.reliability !== false;
+  const q = priced(h, chef, tier, groceryMode, reliability, chef.hourly_rate, h.people, true);
   if (await db.get("SELECT 1 FROM plans WHERE household_id=? AND status IN ('active','paused')", h.id)) fail('You already have a plan. Pause or end it before starting another.', 409);
   const dates = planDates(first, cadence, PLAN_HORIZON);
   let named = null;
@@ -586,9 +792,10 @@ export async function startPlan(db, user, input, now = Date.now()) {
   const planId = id(), t = stampOf(now);
   await db.tx(async () => {
     await ensureAddress(db, h, input, now);
-    const missing = await filterAsync(dates, async d => !(await freeFor(db, chef.id, d, start, q.minutes)));
+    const availability = await recurringAvailability(db, h.id, chef.id, dates, start, q.minutes);
+    const missing = availability.filter(d => !d.available).map(d => d.date);
     if (missing.length) fail(`${chef.name} isn't free on ${missing.join(', ')} at ${clock(start)}. Try another time or day.`, 409);
-    const clashes = await filterAsync(dates, d => householdClash(db, h.id, d, start, q.minutes));
+    const clashes = availability.filter(d => d.householdConflict).map(d => d.date);
     if (clashes.length) fail(`You already have a visit on ${clashes.join(', ')} at that time.`, 409);
     const ranked = reliability ? await rankChefs(db, need, [chef.id]) : [];
     const backups = await mapAsync(dates, async d => !reliability ? null
@@ -609,7 +816,7 @@ export async function startPlan(db, user, input, now = Date.now()) {
     for (const b of new Map(backups.filter(Boolean).map(b => [b.id, b])).values())
       await notify(db, b.user_id, null, 'You are a named backup', `You are a backup chef for ${h.name}. Read their playbook so you are ready.`, now);
     const swapped = named ? dates.filter((d, i) => backups[i]?.id !== named.id) : [];
-    if (swapped.length) await notify(db, user.id, null, 'Backup for some weeks', `${named.name} isn't free on ${swapped.join(', ')}, so another pre-briefed chef is your backup those weeks.`, now);
+    if (swapped.length) await notify(db, user.id, null, 'Backup for some weeks', `${named.name} isn't free on ${swapped.join(', ')}, so we'll look for another eligible chef if you need coverage those weeks.`, now);
   });
   return await myPlans(db, user, now);
 }
@@ -684,7 +891,7 @@ async function extendPlan(db, p, now) {
   const step = stepDays(p.cadence), rate = p.hourly_rate || chef.hourly_rate;
   let created = 0, next = p.next_date, guard = 0, ranked = null;
   while (guard++ < 26 && (await db.get(`SELECT COUNT(*) n FROM visits WHERE plan_id=? AND date>=? AND status IN ${ACTIVE_SQL}`, p.id, localToday(now))).n < PLAN_HORIZON) {
-    const q = quote({tier: p.tier, groceryMode: p.grocery_mode, people: p.people, hourlyRate: rate, reliability: !!p.reliability});
+    const q = quote({tier: p.tier, groceryMode: p.grocery_mode, people: p.people, hourlyRate: rate, reliability: !!p.reliability, plan: true});
     if (hoursUntil(next, p.start_min, now) < MIN_LEAD_HOURS || await householdClash(db, h.id, next, p.start_min, q.minutes)) { next = addDays(next, step); continue; }
     let backup = null;
     if (p.reliability) {
@@ -717,7 +924,7 @@ async function alertIfPrimaryDrifting(db, p, h, chef, now) {
   if (await db.get(`SELECT 1 FROM issues i JOIN visits v ON v.id=i.visit_id WHERE v.plan_id=? AND i.status='open' AND i.summary LIKE 'Primary chef away%'`, p.id)) return;
   await db.run(`INSERT INTO issues(id,visit_id,kind,status,priority,summary,created_by,created_at) VALUES(?,?,'coverage','open','high',?,?,?)`, id(), away[0].id,
     `Primary chef away: ${chef.name} can't do ${away.length} upcoming visits for ${h.name}. Talk to the household about keeping or switching their chef.`, 'system', stampOf(now));
-  await notify(db, h.user_id, null, `${chef.name} is away for a few weeks`, `${chef.name} can't cook ${away.length} of your upcoming visits. We've arranged backups and will check in about whether to keep or switch your main chef.`, now);
+  await notify(db, h.user_id, null, `${chef.name} is away for a few weeks`, `${chef.name} can't cook ${away.length} of your upcoming visits. We're working on coverage and will check in about whether to keep or switch your main chef.`, now);
   await notifyOps(db, away[0].id, 'Primary chef away', `${chef.name} can't do ${away.length} upcoming visits for ${h.name}.`, now);
 }
 export async function runScheduler(db, now = Date.now()) {
@@ -763,8 +970,8 @@ export async function visitDetail(db, user, visitId, now = Date.now()) {
   const billable = billableGroceries(v);
   const myOffer = access === 'offer' ? await openOfferFor(db, v.id, (await chefFor(db, user)).id) : null;
   return {...v, access, chef, backup,
-    household: {id: h.id, name: h.name, neighborhood: h.neighborhood, people: h.people, diets: h.diets, allergies: h.allergies,
-      cuisines: h.cuisines, dislikes: briefed ? h.dislikes : '', kitchen_notes: briefed ? h.kitchen_notes : '',
+    household: {id: h.id, name: h.name, neighborhood: h.neighborhood, people: h.people, diets: h.diets, allergies: h.allergies, other_allergies: h.other_allergies || '',
+      cuisines: h.cuisines, goals: h.goals || [], dislikes: briefed ? h.dislikes : '', kitchen_notes: briefed ? h.kitchen_notes : '',
       access_notes: inner ? h.access_notes : '', address: inner ? h.address : ''},
     playbook: briefed ? await playbookOf(db, h.id) : [], receipts,
     events: access === 'history' ? [] : await db.all('SELECT * FROM events WHERE visit_id=? ORDER BY created_at', v.id),
@@ -841,10 +1048,11 @@ export async function proposeMenu(db, user, visitId, input, now = Date.now()) {
     const h = await db.get('SELECT * FROM households WHERE id=?', v.household_id);
     const conflicts = allergenConflicts(dishes, h.allergies);
     if (conflicts.length) fail(`Blocked for safety: ${conflicts.map(c => `${c.dish} contains ${c.allergen}`).join('; ')}.`, 422);
+    if (h.other_allergies && !input.ack_other_allergies) fail(`Confirm that none of these dishes contain: ${h.other_allergies}.`, 422);
     const warnings = dietGaps(dishes, h.diets);
     const menu = dishes.map(d => ({id: d.id, name: d.name, cuisine: d.cuisine, tags: d.tags, allergens: d.allergens}));
     await bump(db, v, {menu: j(menu), menu_note: clean(input.note, 400), menu_feedback: '', status: 'menu_proposed'}, now);
-    await event(db, v.id, user, 'menu_proposed', `Menu proposed: ${menu.map(m => m.name).join(', ')}.`, now);
+    await event(db, v.id, user, 'menu_proposed', `Menu proposed: ${menu.map(m => m.name).join(', ')}.${h.other_allergies ? ` Chef confirmed none contain: ${h.other_allergies}.` : ''}`, now);
     await notify(db, h.user_id, v.id, 'Menu ready to approve', `${user.name} proposed ${menu.length} dishes for ${v.date}.`, now);
     return {visit: await visitDetail(db, user, v.id, now), warnings};
   });
@@ -872,8 +1080,7 @@ export async function respondMenu(db, user, visitId, input, now = Date.now()) {
 }
 
 // ---------- Visit progress ----------
-// Shopping can start within 24 hours. With no reply from the household by then, a proposed (allergen-checked) menu
-// may be cooked; with no menu at all, the chef must propose one first. Completion needs the visit to have actually run.
+// Shopping can start within 24 hours. Allergy-sensitive menus require approval in Tava or a recorded direct approval.
 export async function advanceVisit(db, user, visitId, input, now = Date.now()) {
   requireRole(user, 'chef');
   try { return await advanceTx(db, user, visitId, input, now); }
@@ -891,7 +1098,17 @@ async function advanceTx(db, user, visitId, input, now) {
     else if (['menu_proposed', 'menu_approved'].includes(v.status)) {
       if (hours > MENU_LOCK_HOURS) fail(v.status === 'menu_proposed' ? 'Get the menu approved first. Within 24 hours of the visit you can go ahead with the menu you proposed.' : 'You can start shopping within 24 hours of the visit.', 409);
       next = v.grocery_mode === 'chef_shops' ? 'shopping' : 'cooking';
-      if (v.status === 'menu_proposed') await event(db, v.id, user, 'menu_fallback', 'No reply from the household 24 hours ahead; cooking the proposed (allergen-checked) menu.', now);
+      if (v.status === 'menu_proposed') {
+        const h = await db.get('SELECT allergies, other_allergies FROM households WHERE id=?', v.household_id);
+        if (h.allergies.length || h.other_allergies) {
+          if (input.household_approved_offline !== true) fail('Confirm the household approved this exact menu and discussed their allergies with you before you continue.', 422);
+          await event(db, v.id, user, 'menu_approval_recorded', 'Chef recorded household approval of the proposed menu and confirmed they discussed the listed allergies.', now);
+          await notify(db, (await db.get('SELECT user_id FROM households WHERE id=?', v.household_id)).user_id, v.id,
+            'Menu approval recorded', `${user.name} recorded that you approved the menu outside Tava. Contact support if this is incorrect.`, now);
+        } else {
+          await event(db, v.id, user, 'menu_fallback', 'No reply from the household 24 hours ahead; cooking the proposed menu.', now);
+        }
+      }
     }
     else if (v.status === 'shopping') next = 'cooking';
     else if (v.status === 'cooking') next = 'completed';
@@ -903,6 +1120,11 @@ async function advanceTx(db, user, visitId, input, now) {
       throw e;
     }
     const updates = {status: next};
+    if (v.allergy_recheck) {
+      if (input.household_approved_offline !== true) fail('The household updated their allergies. Confirm the current menu with them before you continue.', 422);
+      await event(db, v.id, user, 'allergy_recheck_recorded', 'Chef confirmed the current allergies and received household approval of the menu.', now);
+      updates.allergy_recheck = 0;
+    }
     if (next === 'completed') {
       if (hours > -Math.min(60, v.minutes / 2) / 60) fail('You can complete the visit once it has been under way for a while.', 409);
       const missing = CHECKLIST.filter(c => !v.checklist[c.id]);
@@ -920,7 +1142,10 @@ async function advanceTx(db, user, visitId, input, now) {
     const words = {shopping: 'Shopping for groceries', cooking: 'Cooking now', completed: 'Visit completed'};
     await event(db, v.id, user, next, words[next] + '.', now);
     const hUser = (await db.get('SELECT user_id FROM households WHERE id=?', v.household_id)).user_id;
-    await notify(db, hUser, v.id, words[next], next === 'completed' ? 'Rate the visit and check your grocery true-up.' : `${user.name}: ${words[next].toLowerCase()}.`, now);
+    const firstOf = n => String(n || '').split(' ')[0];
+    if (next === 'completed' && v.trial) await notify(db, hUser, v.id, `Keep ${firstOf(user.name)} every week?`,
+      `Your trial is done. Start a weekly plan with ${firstOf(user.name)} on ${DAY_NAMES[weekday(v.date)]}s at ${clock(v.start_min)}, the same time as today, in one step. Then rate the visit and check the grocery true-up.`, now);
+    else await notify(db, hUser, v.id, words[next], next === 'completed' ? 'Rate the visit and check your grocery true-up.' : `${user.name}: ${words[next].toLowerCase()}.`, now);
     return await visitDetail(db, user, v.id, now);
   });
 }
@@ -1015,7 +1240,8 @@ async function ladderCandidates(db, v) {
   const need = needOf(h, {tier: v.tier, grocery_mode: v.grocery_mode});
   const skip = await triedChefs(db, v);
   for (const o of await db.all("SELECT chef_id FROM cover_offers WHERE visit_id=? AND status='offered'", v.id)) skip.add(o.chef_id);
-  const reliable = v.reliability_fee > 0, out = [], seen = new Set();
+  // A named backup, previously paid add-on, or plan coverage enables the standby rungs.
+  const reliable = !!v.backup_chef_id || v.reliability_fee > 0 || (!!v.plan_id && !!(await db.get('SELECT reliability FROM plans WHERE id=?', v.plan_id))?.reliability), out = [], seen = new Set();
   const add = (chef, rung) => { if (!seen.has(chef.id)) { seen.add(chef.id); out.push({chef, rung}); } };
   const free = await freeMap(db, v.date, v.start_min, v.minutes, v.id);
   if (reliable && v.backup_chef_id && !skip.has(v.backup_chef_id) && free.has(v.backup_chef_id)) {
@@ -1054,7 +1280,7 @@ async function startCoverage(db, v, actor, reason, now) {
   await event(db, v.id, actor, 'uncovered', `${reason}. Looking for a backup chef.`, now);
   if (hours < URGENT_HOURS) await openIssue(db, v.id, 'coverage', 'urgent', `Late change (${Math.max(0, hours).toFixed(1)}h before the visit): ${reason}. Offers are out; call chefs directly.`, actor?.id, now);
   const hUser = (await db.get('SELECT user_id FROM households WHERE id=?', v.household_id)).user_id;
-  await notify(db, hUser, v.id, 'Finding your backup chef', `${reason}. We're asking your pre-briefed backup and standby chefs now and will confirm as soon as one accepts. You won't be charged unless a chef is confirmed.`, now);
+  await notify(db, hUser, v.id, 'Finding your backup chef', `${reason}. We're checking which eligible chefs can help and will confirm if one accepts. You won't be charged unless a chef is confirmed.`, now);
   return await offerNext(db, await db.get('SELECT * FROM visits WHERE id=?', v.id), reason, now);
 }
 async function toFallback(db, v, reason, now) {
@@ -1166,7 +1392,8 @@ export async function rateVisit(db, user, visitId, input, now = Date.now()) {
     if (v.rating) fail('You already rated this visit.', 409);
     const rating = intIn(input.rating, 1, 5, 'Rating');
     const share = !!input.share_consent;
-    await bump(db, v, {rating, review: clean(input.review, 500), share_consent: share ? 1 : 0}, now);
+    const review = clean(input.review, 500);
+    await bump(db, v, {rating, review, share_consent: share ? 1 : 0, review_public: review && input.review_public ? 1 : 0}, now);
     await bumpStat(db, v.chef_id, 'rating_sum', rating); await bumpStat(db, v.chef_id, 'rating_n');
     const hood = NEIGHBORHOODS[(await db.get('SELECT neighborhood FROM households WHERE id=?', v.household_id)).neighborhood].name;
     // Verified posts only for dishes the rated chef owns and cooked.
@@ -1275,7 +1502,7 @@ export async function createPost(db, user, input, now = Date.now()) {
   const c = await chefFor(db, user) || fail('Create your profile first.', 404);
   const dish = input.dish_id ? await db.get('SELECT * FROM dishes WHERE id=? AND chef_id=? AND active=1', String(input.dish_id), c.id) || fail('Dish not found.', 404) : null;
   const caption = clean(input.caption, 280) || fail('Write a caption.');
-  const photo = /^https:\/\//.test(input.photo || '') ? clean(input.photo, 400) : '';
+  const photo = photoRef(input.photo);
   await db.run('INSERT INTO posts(id,chef_id,dish_id,caption,photo,verified,created_at) VALUES(?,?,?,?,?,0,?)', id(), c.id, dish?.id || null, caption, photo, stampOf(now));
   return await db.all('SELECT * FROM posts WHERE chef_id=? ORDER BY created_at DESC', c.id);
 }
@@ -1284,10 +1511,12 @@ export async function createPost(db, user, input, now = Date.now()) {
 export async function opsBoard(db, user, now = Date.now()) {
   requireRole(user, 'ops');
   await sweepOffers(db, now);
+  const pilotFunnel = await funnel(db, now);
   const today = localToday(now);
   const stats = new Map((await db.all('SELECT * FROM chef_stats')).map(r => [r.chef_id, r]));
   const dishCounts = new Map((await db.all('SELECT chef_id, COUNT(*) n FROM dishes WHERE active=1 GROUP BY chef_id')).map(r => [r.chef_id, r.n]));
   return {
+    funnel: pilotFunnel,
     issues: await db.all(`SELECT i.*, v.date, v.start_min, h.name household_name FROM issues i JOIN visits v ON v.id=i.visit_id JOIN households h ON h.id=v.household_id
       WHERE i.status='open' ORDER BY CASE i.priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 ELSE 2 END, i.created_at`),
     uncovered: await db.all(`SELECT v.*, h.name household_name, h.neighborhood,
@@ -1308,9 +1537,14 @@ export async function metrics(db, now = Date.now()) {
   const covered = (await db.get("SELECT COUNT(*) n FROM visits WHERE coverage='covered'")).n;
   const autoCovered = (await db.get("SELECT COUNT(DISTINCT visit_id) n FROM cover_offers WHERE status='accepted'")).n;
   const done = await db.get("SELECT COUNT(*) n, SUM(fee+reliability_fee-absorbed) revenue, SUM(absorbed) absorbed, SUM(labor+fee+reliability_fee) gbv, AVG(rating) rating FROM visits WHERE status='completed'");
-  const firstVisits = await db.all(`SELECT household_id, MIN(date) first FROM visits WHERE status='completed' GROUP BY household_id`);
-  const cohort = firstVisits.filter(f => f.first <= addDays(today, -56));
-  const retained = await filterAsync(cohort, f => db.get(`SELECT 1 FROM visits WHERE household_id=? AND date>=? AND status!='cancelled'`, f.household_id, addDays(today, -7)));
+  const trialConversion = await db.get(`WITH first_trials AS (
+    SELECT household_id, MIN(completed_at) completed_at FROM visits
+    WHERE trial=1 AND status='completed' AND completed_at IS NOT NULL GROUP BY household_id
+  )
+  SELECT COUNT(*) n, COUNT(*) FILTER (WHERE EXISTS (
+    SELECT 1 FROM plans p WHERE p.household_id=t.household_id AND p.created_at::timestamptz >= t.completed_at::timestamptz
+      AND p.created_at::timestamptz <= t.completed_at::timestamptz + interval '14 days'
+  )) converted FROM first_trials t WHERE t.completed_at<=?`, stampOf(now - 14 * 864e5));
   const trueUps = await db.all("SELECT grocery_deposit, grocery_actual, grocery_cap, grocery_approved FROM visits WHERE status='completed' AND grocery_mode='chef_shops' AND grocery_actual>0");
   return {
     active_plans: (await db.get("SELECT COUNT(*) n FROM plans WHERE status='active'")).n,
@@ -1320,7 +1554,8 @@ export async function metrics(db, now = Date.now()) {
     backup_fill_rate: needed ? covered / needed : null,
     open_offers: (await db.get("SELECT COUNT(*) n FROM cover_offers WHERE status='offered'")).n,
     fallbacks: (await db.get("SELECT COUNT(*) n FROM visits WHERE coverage IN ('fallback_offered','fallback_accepted','refunded')")).n,
-    week8_cohort: cohort.length, week8_retained: retained.length, week8_retention: cohort.length ? retained.length / cohort.length : null,
+    trial_cohort: trialConversion.n, trials_converted: trialConversion.converted,
+    trial_conversion: trialConversion.n ? trialConversion.converted / trialConversion.n : null,
     grocery_owed: trueUps.reduce((s, r) => s + Math.max(0, groceryTrueUp(r.grocery_deposit, billableGroceries(r))), 0),
     grocery_refunds: trueUps.reduce((s, r) => s + Math.max(0, -groceryTrueUp(r.grocery_deposit, billableGroceries(r))), 0),
   };
@@ -1390,7 +1625,7 @@ export async function resolveIssue(db, user, issueId, input, now = Date.now()) {
 
 // ---------- Bootstrap ----------
 export async function bootstrap(db, user, now = Date.now()) {
-  const base = {user, catalog: {tiers: TIERS, groceryModes: GROCERY_MODES, neighborhoods: NEIGHBORHOODS, diets: DIETS, allergens: ALLERGENS, cuisines: CUISINES, checklist: CHECKLIST}, today: localToday(now)};
+  const base = {user, catalog: {tiers: TIERS, groceryModes: GROCERY_MODES, neighborhoods: NEIGHBORHOODS, diets: DIETS, allergens: ALLERGENS, cuisines: CUISINES, goals: GOALS_OFFERED, checklist: CHECKLIST}, today: localToday(now)};
   if (!user) return base;
   const unread = (await db.get('SELECT COUNT(*) n FROM notifications WHERE user_id=? AND read_at IS NULL', user.id)).n;
   if (user.role === 'household') return {...base, unread, household: await myHousehold(db, user), plans: await myPlans(db, user, now), visits: await myVisits(db, user, now)};
@@ -1402,16 +1637,29 @@ export {AppError};
 // Email digests: one message per person for unread notifications not yet emailed. Run every minute by cron,
 // so time-critical cover requests arrive within a minute while bursts of events become one email.
 export async function emailDigests(db, send, now = Date.now(), appUrl = '') {
-  const rows = await db.all(`SELECT n.id, n.title, n.body, u.email, u.name, u.id user_id FROM notifications n JOIN users u ON u.id=n.user_id
-    WHERE n.emailed_at IS NULL AND n.read_at IS NULL ORDER BY n.created_at LIMIT 500`);
+  const claim = id(), t = stampOf(now);
+  const rows = await db.all(`WITH pending AS (
+    SELECT id FROM notifications
+    WHERE emailed_at IS NULL AND read_at IS NULL AND (email_claim_until IS NULL OR email_claim_until<=?)
+    ORDER BY created_at, id LIMIT 500 FOR UPDATE SKIP LOCKED
+  ), claimed AS (
+    UPDATE notifications n SET email_claim=?, email_claim_until=?
+    FROM pending p WHERE n.id=p.id RETURNING n.*
+  )
+  SELECT n.id, n.title, n.body, u.email, u.id user_id
+  FROM claimed n JOIN users u ON u.id=n.user_id ORDER BY n.created_at, n.id`, t, claim, stampOf(now + 10 * 60000));
   const byUser = new Map();
   for (const r of rows) { if (!byUser.has(r.user_id)) byUser.set(r.user_id, []); byUser.get(r.user_id).push(r); }
   let sent = 0;
   for (const items of byUser.values()) {
     const subject = items.length === 1 ? items[0].title : `${items[0].title} (+${items.length - 1} more)`;
     const text = items.map(i => `• ${i.title}\n  ${i.body}`).join('\n\n') + (appUrl ? `\n\nOpen ${BRAND.name}: ${appUrl}` : '');
-    try { await send(items[0].email, subject, text); } catch { continue; }
-    await db.run(`UPDATE notifications SET emailed_at=? WHERE id IN (SELECT jsonb_array_elements_text(?::jsonb))`, stampOf(now), j(items.map(i => i.id)));
+    const ids = j(items.map(i => i.id));
+    const key = hashToken(ids);
+    try { await send(items[0].email, subject, text, key); }
+    catch { continue; } // The lease expires, allowing a transient failure to be retried.
+    await db.run(`UPDATE notifications SET emailed_at=?, email_claim=NULL, email_claim_until=NULL
+      WHERE email_claim=? AND id IN (SELECT jsonb_array_elements_text(?::jsonb))`, t, claim, ids);
     sent++;
   }
   return sent;

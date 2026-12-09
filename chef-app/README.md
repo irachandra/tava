@@ -1,12 +1,14 @@
 # Tava
 
-Same chef every week, and a backup when they can't. A San Francisco pilot (Noe Valley, Glen Park, Bernal Heights) that matches households with vetted personal chefs and keeps a second, pre-briefed chef ready to cover.
+Same chef every week, with help finding a replacement when they call out. Tava is a San Francisco pilot for recurring personal chefs. Chef checks include a tasting, food handler card and background check. Replacement coverage depends on availability, with no separate pilot add-on.
 
 - **Households** set allergies, diets and cuisines once, see matched chefs with a 0–10 fit score and real openings, book a trial or start a weekly plan with a named backup, approve each week's menu and rate visits.
 - **Chefs** publish work and paid standby time, keep a dish list with allergen tags, propose menus (dishes with a household allergen are blocked), log receipts and the safety checklist, and accept cover requests.
 - **Operations** vets chefs, watches visits without a chef, assigns cover by hand, resolves issues and tracks fill rate, retention and revenue.
 
 When a chef calls out, the visit goes down the backup ladder automatically: the named backup first, then standby chefs, then any free eligible chef, with offers that expire and move on. Nobody is shown as confirmed until a chef accepts, and the household pays nothing unless a chef is confirmed.
+
+**Docs:** [docs/BACKLOG.md](docs/BACKLOG.md) (next steps, start here) · [docs/PRODUCT.md](docs/PRODUCT.md) · [docs/DESIGN_SYSTEM.md](docs/DESIGN_SYSTEM.md)
 
 ## Stack
 

@@ -104,9 +104,14 @@ export async function seed(db, now = Date.now()) {
 
   // History: completed visits that verify dishes, earn ratings and seed the portfolio feed.
   const maya = chefs[0], daniel = chefs[1], priya = chefs[2], hana = chefs[6];
-  const history = [[households[0], maya, [0, 1, 3], 5, -21], [households[0], maya, [0, 5, 1], 5, -14], [households[1], priya, [0, 1, 3], 5, -10], [households[2], hana, [0, 2], 4, -7], [households[0], daniel, [0, 2], 4, -28]];
+  // Fictional reviews, each different, written the way the target households (busy professionals) might write them.
+  const history = [[households[0], maya, [0, 1, 3], 5, -21, 'Five days of lunches sorted and the kitchen was cleaner than when she arrived.'],
+    [households[0], maya, [0, 5, 1], 5, -14, 'Hit my protein target all week without thinking about it. Labels on everything.'],
+    [households[1], priya, [0, 1, 3], 5, -10, 'Fresh, properly spiced and nothing like delivery. She asked about our allergies before shopping.'],
+    [households[2], hana, [0, 2], 4, -7, 'Really good food. Portions ran a little small for two of us.'],
+    [households[0], daniel, [0, 2], 4, -28, 'Solid week, a bit salty for my taste.']];
   await db.tx(async () => {
-    for (const [h, chef, dishIdx, rating, offset] of history) {
+    for (const [h, chef, dishIdx, rating, offset, review] of history) {
       const q = quote({tier: h.tier, groceryMode: 'chef_shops', people: h.people, hourlyRate: chef.rate, reliability: true});
       const vid = id(), date = addDays(today, offset);
       const menu = [];
@@ -114,7 +119,7 @@ export async function seed(db, now = Date.now()) {
       await db.run(`INSERT INTO visits(id,household_id,chef_id,original_chef_id,tier,grocery_mode,people,date,start_min,minutes,status,hourly_rate,labor,fee,reliability_fee,grocery_deposit,grocery_actual,menu,checklist,rating,review,share_consent,request_key,created_at,updated_at,grocery_cap,completed_at,slot_start)
         VALUES(?,?,?,?,?,?,?,?,?,?,'completed',?,?,?,?,?,?,?,?,?,?,1,?,?,?,?,?,?)`, vid, h.row.id, chef.id, chef.id, h.tier, 'chef_shops', h.people, date, 600, q.minutes,
         chef.rate, q.labor, q.fee, q.reliabilityFee, q.groceryDeposit, q.groceryDeposit - 800, j(menu), JSON.stringify({allergens: true, labeled: true, stored: true, kitchen: true}),
-        rating, rating === 5 ? 'Fridge was full and everything was labeled. Kids loved it.' : 'Solid week, a bit salty.', 'seed:' + vid, t, t, Math.round(q.groceryDeposit * 1.2), new Date(now + offset * 864e5).toISOString(), slotStart(date, 600));
+        rating, review, 'seed:' + vid, t, t, Math.round(q.groceryDeposit * 1.2), new Date(now + offset * 864e5).toISOString(), slotStart(date, 600));
       await db.run('INSERT INTO receipts(id,visit_id,amount,store,created_at) VALUES(?,?,?,?,?)', id(), vid, q.groceryDeposit - 800, 'Rainbow Grocery', t);
       await db.run("INSERT INTO events(id,visit_id,actor_id,actor_name,kind,message,created_at) VALUES(?,?,?,?,'completed','Visit completed.',?)", id(), vid, chef.user.id, chef.name, t);
       for (const m of menu) {
@@ -151,6 +156,8 @@ export async function seed(db, now = Date.now()) {
       soonDate, soonMin, q.minutes, hana.rate, q.labor, q.fee, q.reliabilityFee, q.groceryDeposit, Math.round(q.groceryDeposit * 1.2), j(menu), 'seed-soon', t, t, slotStart(soonDate, soonMin));
     await db.run("INSERT INTO events(id,visit_id,actor_id,actor_name,kind,message,created_at) VALUES(?,?,?,?,'menu_approved','Menu approved.',?)", id(), vid, chen.user.id, chen.person, t);
   });
+  // Fictional demo households agreed to show their reviews, so the demo shows review quotes.
+  await db.run("UPDATE visits SET review_public=1 WHERE review<>''");
   await S.recomputeStats(db);
   return true;
 }

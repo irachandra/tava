@@ -3,10 +3,10 @@ import Link from './AppLink';
 import {usePathname, useRouter} from 'next/navigation';
 import {useEffect} from 'react';
 import {Bell} from 'lucide-react';
-import {AppProvider, useApp, api, timeOf, dateLabel} from './lib';
+import {AppProvider, useApp, api, timeOf, dateLabel, rememberReturn, initials} from './lib';
 import {Avatar, Button, Empty, Loading} from './ui';
-import {Landing, LoginLink, BrowseChefs, SignIn} from './views/Guest';
-import {HouseholdHome, Match, Playbook} from './views/Household';
+import {Landing, LoginLink, BrowseChefs, SignIn, CookPage, GuestStart} from './views/Guest';
+import {Details, HouseholdHome, Match, Playbook} from './views/Household';
 import {ChefHome, Availability, ChefProfile} from './views/Chef';
 import {OpsHome} from './views/Ops';
 import {Feed, PublicChef} from './views/Feed';
@@ -17,7 +17,7 @@ const NAV: Record<string, [string, string][]> = {
   household: [['/', 'My kitchen'], ['/match', 'Find a chef'], ['/playbook', 'Playbook'], ['/feed', 'Feed']],
   chef: [['/', 'Schedule'], ['/availability', 'Availability'], ['/profile', 'Profile'], ['/feed', 'Feed']],
   ops: [['/', 'Operations'], ['/feed', 'Feed']],
-  guest: [['/', 'Home'], ['/chefs', 'Browse chefs'], ['/feed', 'Feed']],
+  guest: [['/', 'Home'], ['/chefs', 'Browse chefs'], ['/cook', 'For chefs']],
 };
 
 // The provider and header live in the root layout, so they persist across navigations: state, the toast and
@@ -31,7 +31,7 @@ export default function RouteView() {
   const {boot} = useApp();
   const path = usePathname() || '/';
   if (!boot) return <Loading />;
-  if (boot.error) return <Empty title={`We couldn't load ${BRAND.name}`}>{boot.error}</Empty>;
+  if (boot.error) return <Empty page title={`We couldn't load ${BRAND.name}`}>{boot.error}</Empty>;
   return <Route path={path} role={boot.user?.role || 'guest'} />;
 }
 
@@ -59,29 +59,33 @@ function Route({path, role}: {path: string, role: string}) {
   if (a === 'feed') return <Feed />;
   if (a === 'chef' && b) return <PublicChef id={b} />;
   if (a === 'chefs') return <BrowseChefs />;
+  if (a === 'cook') return <CookPage />;
+  if (a === 'start') return role === 'household' ? <Match /> : <GuestStart />;
   if ((a === 'signin' || a === 'join') && role === 'guest') return <SignIn key={a} chef={a === 'join'} />;
-  if (a === 'visit' && b) return role === 'guest' ? <SignInFirst /> : <Visit id={b} />;
+  if (a === 'visit' && b) return role === 'guest' ? <SignInFirst path={path} /> : <Visit id={b} />;
   const views: Record<string, Record<string, () => React.ReactNode>> = {
     guest: {'': () => <Landing />},
-    household: {'': () => <HouseholdHome />, match: () => <Match />, playbook: () => <Playbook />},
+    household: {'': () => <HouseholdHome />, match: () => <Match />, playbook: () => <Playbook />, details: () => <Details />},
     chef: {'': () => <ChefHome />, availability: () => <Availability />, profile: () => <ChefProfile />},
     ops: {'': () => <OpsHome />},
   };
   const view = views[role][a];
   if (view) return <>{view()}</>;
-  return role === 'guest' ? <SignInFirst /> : <Empty title="Page not found" action={<Link prefetch={false} className="tc-btn tc-btn--secondary" href="/">Go home</Link>} />;
+  return role === 'guest' && ['match', 'playbook', 'details', 'availability', 'profile'].includes(a) ? <SignInFirst path={path} />
+    : <Empty page title="Page not found" action={<Link prefetch={false} className="tc-btn tc-btn--secondary" href="/">Go home</Link>}>That link may be old or mistyped.</Empty>;
 }
 
 function GuestActions({path}: {path: string}) {
   if (path === '/signin' || path === '/join') return null;
   return <div className="guest-actions">
-    <Link prefetch={false} href="/join" className="guest-actions__cook">Become a chef</Link>
+    <Link prefetch={false} href="/cook" className="guest-actions__cook">Become a chef</Link>
     <Link prefetch={false} href="/signin" className="tc-btn tc-btn--secondary tc-btn--sm">Sign in</Link>
   </div>;
 }
 
-function SignInFirst() {
-  return <Empty title="Sign in to see this" action={<Link prefetch={false} className="tc-btn tc-btn--primary" href="/signin">Sign in</Link>}>Visits and plans are private to your household and your chef.</Empty>;
+function SignInFirst({path}: {path: string}) {
+  // Come back here after signing in (same browser).
+  return <Empty page title="Sign in to see this" action={<Link prefetch={false} className="tc-btn tc-btn--primary" href="/signin" onClick={() => rememberReturn(path)}>Sign in</Link>}>Visits and plans are private to you and your chef.</Empty>;
 }
 
 function Account() {
@@ -103,6 +107,8 @@ function Account() {
     const switchTo = async (id: string) => { await run(() => api('session', {method: 'POST', body: {user_id: id}})); closeModal(); await refresh(); router.push('/'); };
     openModal({title: u.name, body: <div className="stack">
       <p className="muted">{({household: 'Household', chef: 'Chef', ops: 'Operations'} as any)[u.role]} · {u.email}</p>
+      {u.role === 'household' && <Button kind="secondary" onClick={() => { closeModal(); router.push('/details'); }}>Your details: allergies, address, household</Button>}
+      <p className="muted" style={{fontSize: 14}}>Questions or a problem with a visit? Open the visit and use "Allergy or safety problem" or "Report an issue".</p>
       {boot.demo && <DemoAccounts accounts={accounts} onPick={switchTo} />}
       <Button kind="secondary" onClick={async () => { await api('session', {method: 'DELETE'}); closeModal(); await refresh(); toast('Signed out.'); router.push('/'); }}>Sign out</Button>
     </div>});
@@ -110,7 +116,7 @@ function Account() {
   return <div className="account">
     <button className="icon-btn" aria-label={`Notifications${boot.unread ? `, ${boot.unread} unread` : ''}`} onClick={notifications}>
       <Bell className="tc-icon" aria-hidden="true" />{boot.unread > 0 && <span className="count">{boot.unread}</span>}</button>
-    <button className="me" aria-label="Account" onClick={menu}><Avatar name={u.name} size={36} ring={false} /></button>
+    <button className="me" aria-label={`${initials(u.name)}: account menu for ${u.name}`} onClick={menu}><Avatar name={u.name} size={36} ring={false} /></button>
   </div>;
 }
 

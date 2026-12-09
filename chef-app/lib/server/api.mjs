@@ -25,22 +25,48 @@ const cookieOf = req => {
 };
 const hostOf = origin => { try { return new URL(origin).host; } catch { return null; } };
 
-// Sends the sign-in email through Resend's HTTP API when a key is set; otherwise logs it (local dev).
+// Demo sign-in links are returned in the API response. Production requires a configured sender.
 export function resendMailer(env) {
-  return async (to, subject, text) => {
-    if (!env.RESEND_API_KEY) { console.log(`[mail to ${to}] ${subject}\n${text}`); return; }
-    const r = await fetch('https://api.resend.com/emails', {
-      method: 'POST', headers: {Authorization: `Bearer ${env.RESEND_API_KEY}`, 'Content-Type': 'application/json'},
-      body: JSON.stringify({from: env.EMAIL_FROM, to, subject, text}),
-    });
-    if (!r.ok) console.error(JSON.stringify({event: 'email_failed', status: r.status}));
+  return async (to, subject, text, key) => {
+    if (!env.RESEND_API_KEY && env.DEMO === 'true') return;
+    if (!env.RESEND_API_KEY || !env.EMAIL_FROM || env.EMAIL_FROM.includes('@example.com')) {
+      console.error(JSON.stringify({event: 'email_config_missing'}));
+      fail('Email is temporarily unavailable. Try again later.', 503);
+    }
+    const headers = {Authorization: `Bearer ${env.RESEND_API_KEY}`, 'Content-Type': 'application/json'};
+    if (key) headers['Idempotency-Key'] = key;
+    try {
+      const response = await fetch('https://api.resend.com/emails', {
+        method: 'POST', headers, signal: AbortSignal.timeout(10000),
+        body: JSON.stringify({from: env.EMAIL_FROM, to, subject, text}),
+      });
+      if (response.ok) return;
+      console.error(JSON.stringify({event: 'email_failed', status: response.status}));
+    } catch {
+      console.error(JSON.stringify({event: 'email_failed', reason: 'network'}));
+    }
+    fail('Email is temporarily unavailable. Try again later.', 503);
   };
+}
+
+// Only known quiz fields and the selected chef may travel with a sign-in link.
+function bookingDraft(body) {
+  const draft = body.booking_draft;
+  if (!draft || typeof draft !== 'object') return null;
+  const chef = typeof draft.chef === 'string' && /^[0-9a-f-]{36}$/.test(draft.chef) ? draft.chef : '';
+  const q = draft.quiz;
+  const quiz = q && typeof q === 'object' ? {
+    neighborhood: String(q.neighborhood || '').slice(0, 70), tier: String(q.tier || '').slice(0, 30), people: Number(q.people),
+    grocery_mode: 'chef_shops', other_allergies: String(q.other_allergies || '').slice(0, 200),
+    ...Object.fromEntries(['allergies', 'diets', 'goals'].map(k => [k, Array.isArray(q[k]) ? q[k].slice(0, 24).map(v => String(v).slice(0, 60)) : []])),
+  } : null;
+  return chef || quiz ? {chef, quiz} : null;
 }
 
 // opts: db, now(), demo, mailer(to, subject, text), secureCookie, ip, limitPerMinute
 export async function handleApi(req, opts) {
   const {db, now = () => Date.now(), demo = false, secureCookie = true, ip = 'unknown', limitPerMinute = 120,
-    mailer = (to, subject, text) => console.log(`[mail to ${to}] ${subject}\n${text}`)} = opts;
+    mailer = () => { if (!demo) fail('Email is temporarily unavailable. Try again later.', 503); }} = opts;
   const requestId = crypto.randomUUID().slice(0, 8);
   const setCookies = [];
   const cookie = (token, maxAge) => `${COOKIE}=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}${secureCookie ? '; Secure' : ''}`;
@@ -53,11 +79,27 @@ export async function handleApi(req, opts) {
   try {
     const url = new URL(req.url);
     const m = req.method;
+    // Pictures: served as files (cacheable, public: they are shown on public profiles), uploaded as raw bytes.
+    const photoGet = url.pathname.match(/^\/api\/photos\/([0-9a-f-]{36})$/);
+    if (photoGet && (m === 'GET' || m === 'HEAD')) {
+      const p = await S.getPhoto(db, photoGet[1]);
+      return new Response(m === 'HEAD' ? null : p.bytes, {status: 200, headers: {'Content-Type': p.mime, 'Cache-Control': 'public, max-age=31536000, immutable', 'X-Content-Type-Options': 'nosniff'}});
+    }
+    const isUpload = url.pathname === '/api/photos' && m === 'POST';
     if (!['GET', 'HEAD'].includes(m)) {
       const origin = req.headers.get('origin');
       if (origin && hostOf(origin) !== url.host) fail('Cross-site requests are not allowed.', 403);
       if (req.headers.get('sec-fetch-site') === 'cross-site') fail('Cross-site requests are not allowed.', 403);
-      if (!(req.headers.get('content-type') || '').includes('application/json') && m !== 'DELETE') fail('Send JSON.', 415);
+      if (!isUpload && !(req.headers.get('content-type') || '').includes('application/json') && m !== 'DELETE') fail('Send JSON.', 415);
+    }
+    if (isUpload) {
+      const u = await S.sessionUser(db, cookieOf(req), now());
+      if (!u) fail('Sign in to continue.', 401);
+      await S.hit(db, 'photo:' + u.id, 30, 60000, now());
+      const len = Number(req.headers.get('content-length') || 0);
+      if (len > S.PHOTO_MAX_BYTES) fail('That picture is too large. Try a smaller one.', 413);
+      const bytes = new Uint8Array(await req.arrayBuffer());
+      return respond(200, await S.savePhoto(db, u, (req.headers.get('content-type') || '').split(';')[0].trim(), bytes, now()));
     }
     const token = cookieOf(req);
     const t = now();
@@ -73,7 +115,9 @@ export async function handleApi(req, opts) {
       await mailer(login.user.email, `Your ${BRAND.name} sign-in link`, `Sign in to ${BRAND.name}: ${link}\nThis link works once and expires in ${S.LOGIN_MINUTES} minutes.`);
       return link;
     };
-    if (!user && m !== 'GET' && m !== 'HEAD') await S.hit(db, 'ip:' + ip, 30, 60000, t);
+    // Analytics beacons have their own allowance, so they never use up the sign-in limit.
+    const isTrack = url.pathname === '/api/track';
+    if (!user && m !== 'GET' && m !== 'HEAD' && !isTrack) await S.hit(db, 'ip:' + ip, 30, 60000, t);
 
     const value = await (async () => {
       switch (route) {
@@ -82,20 +126,23 @@ export async function handleApi(req, opts) {
         case 'GET /feed': return S.feed(db, q);
         case 'GET /chefs': return S.browseChefs(db, q);
         case 'GET /chefs/:id': return S.publicChef(db, b);
+        case 'GET /guest/matches': return S.guestMatches(db, q, t);
+        case 'POST /track': await S.hit(db, 'track:' + ip, 240, 60000, t); return S.track(db, user, body, t);
         case 'POST /auth/link': {
           await S.hit(db, 'email:' + String(body.email || '').toLowerCase(), 5, 10 * 60000, t);
-          const link = await sendLink(await S.requestLogin(db, body.email, t));
+          const link = await sendLink(await S.requestLogin(db, body.email, t, bookingDraft(body)));
           return {ok: true, ...(demo && link ? {link} : {})};
         }
         case 'POST /auth/verify': {
-          const u = startSession(await S.verifyLogin(db, body.token, t));
+          const session = await S.verifyLogin(db, body.token, t);
+          const u = startSession(session);
           if (token) await S.signOut(db, token);
-          return S.bootstrap(db, u, t);
+          return {...await S.bootstrap(db, u, t), booking_draft: session.bookingDraft};
         }
         case 'POST /accounts': {
           const u = await S.createAccount(db, body, t);
           if (demo) return S.bootstrap(db, startSession(await S.signIn(db, u.id, t)), t);
-          await sendLink(await S.requestLogin(db, u.email, t));
+          await sendLink(await S.requestLogin(db, u.email, t, bookingDraft(body)));
           return {ok: true, check_email: true};
         }
         case 'DELETE /session': await S.signOut(db, token); setCookies.push(cookie('', 0)); return {ok: true};
@@ -120,6 +167,7 @@ export async function handleApi(req, opts) {
         case 'GET /matches': return S.matches(db, user, q, t);
         case 'POST /quote': return S.quoteFor(db, user, body);
         case 'POST /trials': return S.bookTrial(db, user, body, t);
+        case 'GET /plans/preview': return S.planPreview(db, user, q, t);
         case 'GET /plans': return S.myPlans(db, user, t);
         case 'POST /plans': return S.startPlan(db, user, body, t);
         case 'POST /plans/:id/backup': return S.setBackup(db, user, b, body, t);
@@ -143,8 +191,14 @@ export async function handleApi(req, opts) {
         case 'POST /chef/submit': return S.submitChef(db, user);
         case 'POST /dishes': return S.addDish(db, user, body, t);
         case 'DELETE /dishes/:id': return S.removeDish(db, user, b);
+        case 'POST /dishes/:id/restore': return S.restoreDish(db, user, b);
+        case 'POST /dishes/:id/photo': return S.setDishPhoto(db, user, b, body);
+        case 'POST /chef/photo': return S.setChefPhoto(db, user, body, t);
         case 'GET /availability': return S.myAvailability(db, user, t);
         case 'POST /availability': return S.addAvailability(db, user, body, t);
+        case 'POST /availability/week': return S.setUsualWeek(db, user, body, t);
+        case 'POST /availability/clear': return S.clearDays(db, user, body, t);
+        case 'POST /availability/confirm': return S.confirmCalendar(db, user, t);
         case 'DELETE /availability/:id': return S.removeAvailability(db, user, b, t);
         case 'POST /posts': return S.createPost(db, user, body, t);
         case 'GET /ops': return S.opsBoard(db, user, t);
