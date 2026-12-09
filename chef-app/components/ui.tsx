@@ -3,7 +3,7 @@
 import Link from './AppLink';
 import {useEffect, useState} from 'react';
 import {BadgeCheck, ChefHat, Check, Hourglass, Leaf, Repeat2, ShieldCheck, Star, TriangleAlert, UserRoundCheck, UtensilsCrossed} from 'lucide-react';
-import {fitScore, fitBand, money, clock, TIERS, FIT_LABEL, visitPrice, PLAN_BACKUP_INCLUDED, RELIABILITY_FEE} from '../lib/domain.mjs';
+import {fitScore, fitBand, money, clock, TIERS, FIT_LABEL, visitPrice} from '../lib/domain.mjs';
 import {initials, dateLabel, hood, uploadPhoto} from './lib';
 
 export const Icon = {ShieldCheck, BadgeCheck, Leaf, Repeat2, UserRoundCheck, Hourglass, TriangleAlert, Check, UtensilsCrossed, Star};
@@ -85,25 +85,16 @@ export function PriceLine({q, note}: {q: any, note?: string}) {
     <span className="muted">{p.perMeal ? `about ${money(p.perMeal)} a meal · ` : ''}groceries included (estimate)</span></div>;
 }
 
-// Live price breakdown inside a booking sheet. The checkbox is part of the form (name="reliability"),
-// so ticking it changes the total on screen and in what is booked.
-// plan: a weekly plan. With PLAN_BACKUP_INCLUDED on, the backup chef guarantee comes included, shown as a saving.
-export function PriceBox({q, backupDefault = false, perVisitNote, plan = false}: {q: any, backupDefault?: boolean, perVisitNote?: string, plan?: boolean}) {
-  const included = plan && PLAN_BACKUP_INCLUDED;
-  const [backup, setBackup] = useState(backupDefault || included);
-  const p = visitPrice(q, {backup, plan});
+// Grocery and labor estimates use the same price breakdown as the booking service.
+export function PriceBox({q, perVisitNote, plan = false}: {q: any, perVisitNote?: string, plan?: boolean}) {
+  const p = visitPrice(q, {plan});
   const t = (TIERS as any)[q.tier];
   return <div className="price-box">
-    {included ? <div className="check-line plan-perk"><input type="hidden" name="reliability" value="on" /><Check className="tc-icon" aria-hidden="true" />
-      <span><strong>Backup chef guarantee included</strong> <span className="muted">with weekly plans, a {money(RELIABILITY_FEE)} value each visit: a pre-briefed second chef and standby chefs if yours can't come</span></span></div>
-    : <label className="check-line"><input type="checkbox" name="reliability" checked={backup} onChange={e => setBackup(e.target.checked)} />
-      <span>Backup chef guarantee <strong>+{money(RELIABILITY_FEE)}</strong> <span className="muted">a pre-briefed second chef and standby chefs if yours can't come{PLAN_BACKUP_INCLUDED ? '. Included free with weekly plans.' : ''}</span></span></label>}
+    <p className="muted">If your chef calls out, we'll look for an eligible replacement at the same price. A replacement depends on availability.</p>
     <table className="lines"><tbody>
       <tr><td>Chef ({(q.minutes / 60).toFixed(q.minutes % 60 ? 1 : 0)} hours{q.groceryDeposit ? ', incl. shopping' : ''})</td><td>{money(p.chef)}</td></tr>
       <tr><td>Platform fee</td><td>{money(p.fee)}</td></tr>
       {p.groceries > 0 && <tr><td>Groceries <span className="muted">(estimate, billed at cost from receipts)</span></td><td>{money(p.groceries)}</td></tr>}
-      {p.backup > 0 && <tr><td>Backup chef guarantee</td><td>{money(p.backup)}</td></tr>}
-      {included && <tr><td>Backup chef guarantee</td><td><span className="ok-text">Included</span></td></tr>}
       <tr className="total"><td>Estimated total{perVisitNote ? ` ${perVisitNote}` : ''}</td><td aria-live="polite">{money(p.total)}</td></tr>
     </tbody></table>
     {p.perMeal ? <p className="muted price-box__meal">About {p.meals} meals for {q.people} {q.people === 1 ? 'person' : 'people'}: roughly <strong>{money(p.perMeal)} a meal</strong>, groceries included.</p>
