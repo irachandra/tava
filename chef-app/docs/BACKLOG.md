@@ -1,9 +1,7 @@
 # Tava: launch backlog
 
-Updated Dec 6, 2026. This file is the backlog: it replaces the backlog Sheet and the UX fix lists
-(every UX fix from both audits is built and in PR #2; the few UX items still open are #33–35 below).
-Update the Status column here as things get done. Product context: [PRODUCT.md](PRODUCT.md). Look and
-voice: [DESIGN_SYSTEM.md](DESIGN_SYSTEM.md).
+Updated Dec 9, 2026. This file replaces the backlog Sheet and lists open work.
+Product context: [PRODUCT.md](PRODUCT.md). Look and voice: [DESIGN_SYSTEM.md](DESIGN_SYSTEM.md).
 
 Costs and rules below were looked up Oct–Dec 2026. Prices, thresholds and laws change: re-check each
 before acting on it. Nothing here is legal, tax or financial advice.
@@ -19,7 +17,7 @@ before acting on it. Nothing here is legal, tax or financial advice.
 | 5 | Ask a CPA who owes sales tax on visits and how to report chef pay (1099s) | You + CPA | #22, #24 | To do |
 | 6 | Get insurance quotes for Tava and set what chefs must carry | You + broker | #5 | To do |
 | 7 | Set up chef vetting: food handler card, tasting rubric, background-check vendor | You | #2, #3, #7 | To do |
-| 8 | Recruit pilot chefs (at least 2 per area) and agree real prices with them | You | #11, #15 | To do |
+| 8 | Name an SF operator, choose one pilot neighborhood, recruit chefs with overlapping availability and agree real prices | You | #11, #15, #36 | To do |
 | 9 | Deploy: database, Hyperdrive, Worker, domain and email DNS, backups, ops account | Claude, after step 2 | I-1 to I-5, I-23 | To do |
 | 10 | Build what your decisions unlock: payments, legal pages, background checks, bot protection, monitoring | Claude, after steps 3–7 | I-6 to I-10, I-24 | To do |
 | 11 | Make a test copy and watch 5 target customers book on their own phones | You + Claude | I-14, #16 | To do |
@@ -75,7 +73,7 @@ Sources: [TRUiC estimate](https://howtostartanllc.com/business-insurance/busines
 
 ### 6. Write Terms of Service, chef agreement, privacy policy, cancellation and allergy policy
 Critical · You + lawyer · Yes · To do
-Needed before strangers book and pay. Per the Dec 5 decision (#8), the Terms should say allergy
+Needed before strangers book and pay. For the pilot, the Terms should say allergy
 handling is agreed between the chef and the household and that Tava doesn't verify chefs' allergy
 claims; the allergy policy should say what the household must tell the chef. CCPA's thresholds (e.g.
 $26.625M revenue) likely don't apply at pilot size; ask the lawyer what privacy notice you need anyway.
@@ -87,15 +85,6 @@ Critical · You · Yes · To do
 It's the one check you can honestly claim today. Write a one-page rubric (food safety, allergen
 handling, taste, cleanup) so "Tasting passed" means the same for every chef. Cost: your time and
 ingredients.
-
-### 8. Decide what proves a chef can cook around an allergy
-Critical · You · Yes · **Done (Dec 5)**
-Decided: for the pilot, allergy handling stays between the chef and the household, the way Take a Chef
-does it. No certificate is required. The app shows allergies on every visit, blocks menus containing a
-listed allergen, makes chefs confirm "other" allergies before proposing a menu, and labels chefs'
-allergy claims "chef-reported". Put the split of responsibility in the Terms (#6). Revisit a
-certificate later (#32).
-Source: [Take a Chef: allergies](https://helpcenter.takeachef.com/ensuring-your-chef-knows-your-restrictions-or-allergies)
 
 ### 9. Set up payments (Stripe Connect) and decide when cards are charged
 High · You, then Claude builds (I-6) · Before charging · To do
@@ -116,10 +105,8 @@ Sources: [CA FTB: LLC](https://www.ftb.ca.gov/file/business/types/limited-liabil
 
 ### 11. Set real prices and meal counts
 High · You + pilot chefs · Yes · To do
-Every price in the app is a placeholder: chef rates (seed data), the 15% platform fee, the $20 backup
-fee, grocery estimates per person and meals per visit. Agree them with your first chefs; Claude updates
-them in one file. Since Dec 5, weekly plans include the backup guarantee at no charge (switch:
-`PLAN_BACKUP_INCLUDED`); trials still pay $20. See #30.
+Every price in the app is a placeholder: chef rates (seed data), the 15% platform fee, grocery estimates per person and meals per visit. Agree them with your first chefs.
+The pilot includes a best-effort replacement search on trials and recurring plans at no extra charge. See #30.
 Where: `chef-app/lib/domain.mjs`
 
 ### 12. Set up a support phone or text line and a response promise
@@ -162,13 +149,9 @@ Medium · You · No · In progress
 Built: the rating form asks to show the review, checked by default; quotes show rating, neighborhood
 and month, never a name. Still yours: confirm the default and wording with your lawyer (#6).
 
-### 20. Let guests see their matches before creating an account
-Done (Dec 4). The `/start` quiz shows priced matches without an account; booking creates the account,
-saves the answers and returns to that chef.
-
-### 21. Add analytics events for the pilot funnel
-Done (Dec 4). First-party events (no personal data, no query strings) and an 8-step funnel on the ops
-board. Optional: an outside tool later.
+### 21. Track pilot outcomes that need manual follow-up
+Medium · You + SF operator · No · To do
+Track whether plans are active at week eight and whether each call-out was filled before the visit.
 
 ### 22. Find out who owes California sales tax on each visit; get a seller's permit if needed
 Critical · You + CPA · Before charging · To do
@@ -222,13 +205,11 @@ the audit scripts and these docs; main has none of it yet. Merge before deployin
 71/71 unit tests on both databases, the e2e journeys, 20/20 browser checks.
 Link: [PR #2](https://github.com/irachandra/tava/pull/2)
 
-### 30. Watch what standby costs now that weekly plans include the backup guarantee
-High · You · No · To do
-The $20 backup fee was meant to pay standby chefs (an assumption, not a measured cost). On weekly plans
-it's now free, so standby pay for plan visits comes out of Tava's 15% fee ($39 per visit in the seeded
-Park-Rivera plan). Track standby pay per plan visit during the pilot. To stop including it, set
-`PLAN_BACKUP_INCLUDED` to false in `chef-app/lib/domain.mjs`; that adds $20 to future visits on
-existing plans, so tell those households first.
+### 30. Agree how standby is paid and measure the cost
+High · You + SF operator · Before paid bookings · To do
+Tava searches for an eligible replacement at the original price when a chef calls out. Coverage depends on availability.
+The pilot has no separate trial add-on. Record standby pay, rate differences, processing and support time per visit
+before expanding availability. Keep the promise at best-effort until you have a reliable coverage record.
 
 ### 31. Ask pilot chefs to set their usual week and keep their calendar current
 Medium · You · No · To do
@@ -238,7 +219,7 @@ out-of-date calendars lead to bookings a chef can't make.
 
 ### 32. Revisit an allergy certificate if many allergy households sign up
 Medium · You · No · To do
-Skipped for the pilot (#8). If allergy households become a big share, consider requiring the ServSafe
+No certificate is required for the pilot. If allergy households become a big share, consider requiring the ServSafe
 Allergens certificate (online, about an hour, ~$25 in Dec 2026) only from chefs who say they handle
 allergies. Check the current price and accreditation first.
 
@@ -250,16 +231,17 @@ verify chefs' claims). CookUnity's allergy page is a model of plain wording.
 Source: [CookUnity allergy article](https://support.cookunity.com/hc/en-us/articles/53135306074139-I-have-an-allergy-is-CookUnity-safe-to-eat) ·
 [FARE cross-contact poster](https://www.foodallergy.org/sites/default/files/2023-05/FARE_CrossContactPoster-042623.pdf)
 
-### 34. Decide which button leads on a match card
-Medium · You · No · To do
-Open question from the UX critique: "Start weekly plan" is the main button today, with "Book one trial"
-second. For people who've never met the chef, should the trial lead? Watch trial → plan in the pilot
-and decide; switching is a small change.
-
 ### 35. Confirm the pilot targets before launch
 Medium · You · No · To do
 PRODUCT.md lists proposed targets (60%+ week-8 retention, 90%+ backup fill, under 5% call-outs, under
 10% going direct, 4.5+ rating, positive contribution by week 12). Agree them before the first booking.
+
+### 36. Name the pilot operator and rehearse a no-coverage visit
+Critical · You · Before real bookings · To do
+Choose the first SF neighborhood and the person who owns tastings, urgent allergy calls and day-of coverage.
+Rehearse one call-out where nobody accepts and one visit where the household has not confirmed an allergy-sensitive menu.
+For offline menu approval, the chef records that the household approved the menu and discussed their allergies.
+Add the in-app wording and the offline confirmation procedure to the operating checklist.
 
 ## Backend and infrastructure (I-numbers)
 
@@ -269,9 +251,9 @@ Nothing exists yet besides the GitHub repo. All three are free to start; the dom
 You sign up and set passwords yourself; then Claude does I-1 to I-4 in the browser and confirms before
 anything that costs money. Do this first.
 
-### I-1. Create the production Supabase project and run schema.sql
+### I-1. Create the production Supabase project and apply migrations
 Critical · You (account), Claude can guide · Yes · To do
-Pick a US West region. `schema.sql` is safe to re-run (it only adds what's missing). Free tier: 500 MB,
+Pick a US West region. Apply pending versions with `npm run db:migrate`. Free tier: 500 MB,
 and the project pauses after a week without activity (the every-minute cron keeps it awake).
 Sources: `chef-app/DEPLOY.md` · [Supabase pricing](https://supabase.com/pricing)
 
@@ -339,12 +321,10 @@ High · Claude · No · To do
 Visitors without an account get 30 form submissions per IP per minute; people on the same office or
 building Wi-Fi share an IP. Watch for 429 errors after launch. Where: `chef-app/lib/server/api.mjs`
 
-### I-13. Run the tests automatically on every pull request (CI)
-High · Claude · No · To do
-A GitHub Actions workflow running `npm test` on both database drivers plus the type check. GitHub's
-billing docs list about 2,000 Linux minutes a month for private repos on GitHub Free; check your
-billing page.
-Source: [GitHub Actions billing](https://docs.github.com/en/billing/concepts/product-billing/github-actions)
+### I-13. Require CI checks before release
+High · You can enable required checks on GitHub · Before real bookings · To do
+The workflow runs typecheck, both test modes and the production build. Verify it on the PR once the changes are pushed,
+then require the check before merging release code.
 
 ### I-14. Set up a test copy (staging) for user testing
 Medium · You (accounts) + Claude · Before user testing · To do
@@ -352,10 +332,9 @@ A separate Worker and Supabase project with fictional data; Supabase Free allows
 Until the domain is verified, Resend only emails your own address, so either verify the domain first or
 turn demo mode on for this copy only. Never turn demo mode on in production.
 
-### I-15. Move to numbered migrations
-Medium · Claude · No · To do
-Today one `schema.sql` is re-run with "add if missing" steps. Before real data matters, switch to
-numbered migration files that run once and are tracked.
+### I-15. Apply numbered migrations in staging
+High · Engineering · Before real data · To do
+Apply the tracked migrations with `npm run db:migrate` in staging. Rehearse from a fresh database and a restored snapshot.
 
 ### I-16. Move photos to Cloudflare R2 before volume grows
 Medium · Claude · No · To do
@@ -425,8 +404,7 @@ a phone, and links open the right page.
 
 ### I-29. Write a launch checklist and rollback plan
 Medium · Claude can draft · Yes · To do
-Back up, run the schema, deploy, smoke-test sign-in and booking, watch logs for an hour. To undo: roll
-the Worker back and restore the database from the latest backup.
+Back up, run the schema, deploy, smoke-test sign-in and booking, watch logs for an hour. Roll the Worker back for an app regression. Rehearse database recovery separately and account for writes made since the recovery point before restoring.
 
 ### I-30. Calendar sync (iCal) for chefs
 Medium · Claude · No · To do
@@ -443,12 +421,3 @@ Medium · Claude · No · To do
 The Playwright + accessibility scripts from the Dec 2026 audits are in `chef-app/tests/audit` (README
 there). They cover every screen in light and dark mode, the main flows, the round-2 fixes and the
 calendar.
-
-## Done (for the record)
-
-- Dec 3–4: round-1 UX audit fixes (guest quiz without an account, photos, review quotes, analytics,
-  context kept through sign-up, browse sort and next openings).
-- Dec 4–5: all 27 round-2 UX fixes (allergy wording and "other allergies", beet for allergies only,
-  people picker, trial → weekly invitation, undo for removed dishes, chef pay view, ops table overflow,
-  and more), in PR #2.
-- Dec 5: availability calendar; backup guarantee included on weekly plans; allergy decision (#8).

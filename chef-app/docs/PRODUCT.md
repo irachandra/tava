@@ -8,7 +8,7 @@ logo files in `public/brand/`). Next steps live in [BACKLOG.md](BACKLOG.md); the
 ## Summary
 
 Tava is the personal chef service that never leaves a household without dinner: the same chef every
-week, and a pre-briefed backup when that chef can't come.
+week, with help finding an eligible replacement if that chef calls out.
 
 - **Customer:** busy, affluent San Francisco residents, especially younger tech workers who are too
   busy or unsure how to cook, already use meal-delivery services, and want a step up to fresh, healthy
@@ -41,7 +41,7 @@ Competitors, from public pages read Dec 2–4, 2026 (verify before relying on an
 
 | Competitor | Model | Price shown | Groceries | Allergies | Chef cancels |
 | --- | --- | --- | --- | --- | --- |
-| **Tava** | Chef cooks in your kitchen; trial, then weekly | Before an account: per visit and per meal, groceries estimated in | Chef shops (estimate, then receipts) or you shop | Hard filter; dishes with a listed allergen blocked; claims labeled chef-reported | Named backup at the same price; included on weekly plans |
+| **Tava** | Chef cooks in your kitchen; trial, then weekly | Before an account: per visit and per meal, groceries estimated in | Chef shops (estimate, then receipts) or you shop | Hard filter; dishes with a listed allergen blocked; claims labeled chef-reported | Best-effort replacement at the same price on all visits |
 | [Viva Chefs](https://www.vivachefs.com/faqs) | Chef cooks in your kitchen; Bay Area since 2024 | Profiles show "Starting at" per visit; its SF meal-prep page quotes after a request | You buy from an app list by default; some chefs shop for a fee | Discuss when booking | Full refund; no replacement chef stated |
 | Sous | Chef cooks in your kitchen | Not confirmed | Chef shops | Not confirmed | Not confirmed |
 | HeadChef | Weekly in-home meal prep | "$40/hour" ([App Store](https://apps.apple.com/us/app/headchef/id1505392879)) | Chef brings groceries | Not confirmed | Not confirmed; listing from 2023, may be inactive |
@@ -61,8 +61,7 @@ before citing either.
 
 What to take from them:
 - **Copy:** Viva charges the card only once a chef accepts (use in payment design, BACKLOG #9). Viva
-  rewards committing (10% off repeat weekly); Tava's answer is the backup guarantee included on weekly
-  plans. CookUnity's plain allergy statement (BACKLOG #33).
+  rewards committing (10% off repeat weekly); Tava's answer is best-effort replacement coverage and continuity across visits. CookUnity's plain allergy statement (BACKLOG #33).
 - **Avoid:** ZIP-code gates before any price (Factor, CookUnity) and quote-after-request (Viva's SF
   page). Tava shows prices to guests; keep it.
 - **Beat:** the backup chef (no one else states it; lead with it on trial and plan screens) and price
@@ -91,7 +90,7 @@ Tiers unbundle the service. **All prices are pilot hypotheses**, set in `lib/dom
 | Dinner or event | Cook and serve a dinner for guests | 5 | $40 per guest | 1 |
 
 Groceries are an add-on: the chef shops (adds 1 hour) or the household provides ingredients. Plus a 15%
-platform fee on labor, and the backup chef guarantee: $20 on a trial, included free on weekly plans.
+platform fee on labor. Tava looks for an eligible replacement on all visits at no extra charge, based on availability.
 
 ## Core product
 
@@ -120,8 +119,7 @@ handled so nobody chases receipts.
   portfolio and the public feed. Review quotes show with consent: rating, neighborhood and month, never
   a name.
 - **Backup ladder.** When a chef calls out, or a plan visit has no primary capacity, the system asks, in
-  order: (1) the household's **named backup**, (2) a **standby chef** on paid standby (visits with the
-  guarantee), (3) any **available chef** who fits. Nobody is assigned until they accept, and the
+  order: (1) the household's **named backup**, (2) a **standby chef** on paid standby (recurring plan visits with standby coverage), (3) any **available chef** who fits. Nobody is assigned until they accept, and the
   household's price doesn't change. (4) If no one accepts, the household chooses a full refund or "keep
   looking", and the operator gets a high-priority coverage issue.
 
@@ -130,10 +128,10 @@ handled so nobody chases receipts.
 - **Allergies (Dec 5):** handled between the chef and the household, as on Take a Chef. No allergy
   certificate for the pilot; revisit if many allergy households sign up. The Terms must say Tava
   doesn't verify chefs' allergy claims.
-- **Weekly-plan perk (Dec 5):** the backup chef guarantee is included free on weekly plans instead of a
-  percentage discount: it gives a reason to commit without cutting chef pay or the fee, and it can be
-  switched off (`PLAN_BACKUP_INCLUDED` in `lib/domain.mjs`). Cost: standby pay for plan visits comes out
-  of Tava's 15% fee.
+- **Pilot replacement policy (Dec 9):** Tava looks for an eligible replacement at the original price.
+  Coverage depends on availability. Trials and recurring plans have no separate backup charge.
+- **Allergy-sensitive menus (Dec 9):** households can approve in-app or directly by phone, text, or
+  in person. Chefs record direct approval and confirm they discussed the current allergies before advancing.
 - **Pilot goal (Dec 4):** trial → weekly plan is the main measure, with booked trials alongside.
 - **Brand color rule (Dec 4):** beet (deep red) is for allergy and food-safety alerts only.
 - **Default household size (Dec 4):** browse prices assume 2 people until someone says otherwise.
@@ -164,10 +162,9 @@ marketplace works, or ship native apps before the pilot proves retention.
 
 ## Business model
 
-Revenue is the 15% fee on chef labor, plus $20 per trial visit for the backup guarantee. Both are
-hypotheses. Example, computed from the current code (`quote()` in `lib/domain.mjs`): the seeded
+Revenue is the 15% fee on chef labor. That fee is a hypothesis. Example, computed from the current code (`quote()` in `lib/domain.mjs`): the seeded
 Park-Rivera plan (4 people, weekly meal prep, chef at $52/hr, chef shops) is $260 labor + $39 fee + $180
-grocery estimate = **$479 per weekly-plan visit** (backup included), or $499 as a trial. Tava keeps $39
+grocery estimate = **$479 per weekly-plan visit** at the same estimated price for a trial. Tava keeps $39
 of a plan visit before payment processing, standby pay and support, so contribution per visit is still
 unknown.
 
@@ -175,7 +172,7 @@ unknown.
 
 The app already records the events (`landing_view`, `quiz_start`, `quiz_complete`, `matches_view`,
 `booking_sheet_open`, `signup_complete`, `cook_page_view`, `chef_apply_start` and others) and the ops
-board shows the funnel, backup fill rate and week-8 retention. Targets are proposals to agree before the
+board shows independent activity counts, 14-day trial conversion and coverage outcomes. Track incident-level backup fill and week-eight retention manually in the first cohort. Targets are proposals to agree before the
 pilot; there's no cited benchmark for a pilot this size, and small numbers swing a lot.
 
 | Measure | How it's calculated | Proposed target / watch for |
@@ -203,7 +200,7 @@ needs at least two active chefs per area and service.
 | California worker classification (AB5) | Chefs aren't named in the referral-agency exemption ([Labor Code § 2777](https://california.public.law/codes/labor_code_section_2777)); paid standby and dispatch look more like employment | Employment lawyer review before any paid booking (BACKLOG #1). Not legal advice. |
 | Allergy and food-safety liability | A covering chef cooks for a household they haven't met | Allergen filter, menu block and "other allergy" confirmation are built; Terms, insurance and food handler cards still needed |
 | Remote operations | You're in Virginia; the pilot needs in-person recruiting, tastings and dispatch | An SF operator or partner |
-| Households and chefs going direct | Once a pairing works, the fee is easy to skip | Value that stays on the platform: backup guarantee, playbook, grocery handling, chef tools |
+| Households and chefs going direct | Once a pairing works, the fee is easy to skip | Value that stays on the platform: replacement search, playbook, grocery handling, chef tools |
 | Standby cost | Paying chefs to be on call before revenue covers it; now also funded from the fee on plans | Track from pilot call-out data (BACKLOG #30) |
 | Competitor response | Viva Chefs is in the Bay Area with the same model | Neighborhood density and a reliability record |
 
