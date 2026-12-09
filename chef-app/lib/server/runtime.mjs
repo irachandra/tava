@@ -23,7 +23,8 @@ async function cronOnce(env, cron, now) {
     const swept = await S.sweepOffers(db, now);
     let scheduled = null;
     if (cron !== '* * * * *') scheduled = await S.runScheduler(db, now);
-    const emailed = await S.emailDigests(db, resendMailer(env), now, env.APP_URL || '');
+    const emailed = cron === '* * * * *' && !(env.DEMO === 'true' && !env.RESEND_API_KEY)
+      ? await S.emailDigests(db, resendMailer(env), now, env.APP_URL || '') : 0;
     console.log(JSON.stringify({event: 'cron', cron, swept, scheduled, emailed}));
     return {swept, scheduled, emailed};
   });

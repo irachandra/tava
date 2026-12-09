@@ -25,22 +25,48 @@ const cookieOf = req => {
 };
 const hostOf = origin => { try { return new URL(origin).host; } catch { return null; } };
 
-// Sends the sign-in email through Resend's HTTP API when a key is set; otherwise logs it (local dev).
+// Demo sign-in links are returned in the API response. Production requires a configured sender.
 export function resendMailer(env) {
-  return async (to, subject, text) => {
-    if (!env.RESEND_API_KEY) { console.log(`[mail to ${to}] ${subject}\n${text}`); return; }
-    const r = await fetch('https://api.resend.com/emails', {
-      method: 'POST', headers: {Authorization: `Bearer ${env.RESEND_API_KEY}`, 'Content-Type': 'application/json'},
-      body: JSON.stringify({from: env.EMAIL_FROM, to, subject, text}),
-    });
-    if (!r.ok) console.error(JSON.stringify({event: 'email_failed', status: r.status}));
+  return async (to, subject, text, key) => {
+    if (!env.RESEND_API_KEY && env.DEMO === 'true') return;
+    if (!env.RESEND_API_KEY || !env.EMAIL_FROM || env.EMAIL_FROM.includes('@example.com')) {
+      console.error(JSON.stringify({event: 'email_config_missing'}));
+      fail('Email is temporarily unavailable. Try again later.', 503);
+    }
+    const headers = {Authorization: `Bearer ${env.RESEND_API_KEY}`, 'Content-Type': 'application/json'};
+    if (key) headers['Idempotency-Key'] = key;
+    try {
+      const response = await fetch('https://api.resend.com/emails', {
+        method: 'POST', headers, signal: AbortSignal.timeout(10000),
+        body: JSON.stringify({from: env.EMAIL_FROM, to, subject, text}),
+      });
+      if (response.ok) return;
+      console.error(JSON.stringify({event: 'email_failed', status: response.status}));
+    } catch {
+      console.error(JSON.stringify({event: 'email_failed', reason: 'network'}));
+    }
+    fail('Email is temporarily unavailable. Try again later.', 503);
   };
+}
+
+// Only known quiz fields and the selected chef may travel with a sign-in link.
+function bookingDraft(body) {
+  const draft = body.booking_draft;
+  if (!draft || typeof draft !== 'object') return null;
+  const chef = typeof draft.chef === 'string' && /^[0-9a-f-]{36}$/.test(draft.chef) ? draft.chef : '';
+  const q = draft.quiz;
+  const quiz = q && typeof q === 'object' ? {
+    neighborhood: String(q.neighborhood || '').slice(0, 70), tier: String(q.tier || '').slice(0, 30), people: Number(q.people),
+    grocery_mode: 'chef_shops', other_allergies: String(q.other_allergies || '').slice(0, 200),
+    ...Object.fromEntries(['allergies', 'diets', 'goals'].map(k => [k, Array.isArray(q[k]) ? q[k].slice(0, 24).map(v => String(v).slice(0, 60)) : []])),
+  } : null;
+  return chef || quiz ? {chef, quiz} : null;
 }
 
 // opts: db, now(), demo, mailer(to, subject, text), secureCookie, ip, limitPerMinute
 export async function handleApi(req, opts) {
   const {db, now = () => Date.now(), demo = false, secureCookie = true, ip = 'unknown', limitPerMinute = 120,
-    mailer = (to, subject, text) => console.log(`[mail to ${to}] ${subject}\n${text}`)} = opts;
+    mailer = () => { if (!demo) fail('Email is temporarily unavailable. Try again later.', 503); }} = opts;
   const requestId = crypto.randomUUID().slice(0, 8);
   const setCookies = [];
   const cookie = (token, maxAge) => `${COOKIE}=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}${secureCookie ? '; Secure' : ''}`;
@@ -104,18 +130,19 @@ export async function handleApi(req, opts) {
         case 'POST /track': await S.hit(db, 'track:' + ip, 240, 60000, t); return S.track(db, user, body, t);
         case 'POST /auth/link': {
           await S.hit(db, 'email:' + String(body.email || '').toLowerCase(), 5, 10 * 60000, t);
-          const link = await sendLink(await S.requestLogin(db, body.email, t));
+          const link = await sendLink(await S.requestLogin(db, body.email, t, bookingDraft(body)));
           return {ok: true, ...(demo && link ? {link} : {})};
         }
         case 'POST /auth/verify': {
-          const u = startSession(await S.verifyLogin(db, body.token, t));
+          const session = await S.verifyLogin(db, body.token, t);
+          const u = startSession(session);
           if (token) await S.signOut(db, token);
-          return S.bootstrap(db, u, t);
+          return {...await S.bootstrap(db, u, t), booking_draft: session.bookingDraft};
         }
         case 'POST /accounts': {
           const u = await S.createAccount(db, body, t);
           if (demo) return S.bootstrap(db, startSession(await S.signIn(db, u.id, t)), t);
-          await sendLink(await S.requestLogin(db, u.email, t));
+          await sendLink(await S.requestLogin(db, u.email, t, bookingDraft(body)));
           return {ok: true, check_email: true};
         }
         case 'DELETE /session': await S.signOut(db, token); setCookies.push(cookie('', 0)); return {ok: true};
@@ -140,6 +167,7 @@ export async function handleApi(req, opts) {
         case 'GET /matches': return S.matches(db, user, q, t);
         case 'POST /quote': return S.quoteFor(db, user, body);
         case 'POST /trials': return S.bookTrial(db, user, body, t);
+        case 'GET /plans/preview': return S.planPreview(db, user, q, t);
         case 'GET /plans': return S.myPlans(db, user, t);
         case 'POST /plans': return S.startPlan(db, user, body, t);
         case 'POST /plans/:id/backup': return S.setBackup(db, user, b, body, t);
